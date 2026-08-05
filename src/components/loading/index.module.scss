@@ -1,0 +1,256 @@
+@use '@/styles/variables.scss' as *;
+
+.loadingContainer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: $spacing-xl;
+  min-height: 200rpx;
+}
+
+.loadingSpinner {
+  width: 48rpx;
+  height: 48rpx;
+  border: 4rpx solid $color-border;
+  border-top: 4rpx solid $color-primary;
+  border-radius: 50%;
+  animation: spin 1s linear infinite;
+  margin-bottom: $spacing-md;
+}
+
+@keyframes spin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+.loadingText {
+  font-size: $font-size-sm;
+  color: $color-text-secondary;
+  text-align: center;
+}
+
+.loadingContainer.small {
+  padding: $spacing-md;
+  min-height: 80rpx;
+}
+
+.loadingContainer.small .loadingSpinner {
+  width: 32rpx;
+  height: 32rpx;
+  border-width: 3rpx;
+}
+
+.loadingContainer.small .loadingText {
+  font-size: $font-size-xs;
+}
+
+.loadingContainer.large {
+  padding: $spacing-xl;
+  min-height: 400rpx;
+}
+
+.loadingContainer.large .loadingSpinner {
+  width: 64rpx;
+  height: 64rpx;
+  border-width: 5rpx;
+}
+
+.loadingContainer.large .loadingText {
+  font-size: $font-size-md;
+}
+
+.errorContainer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: $spacing-xl;
+  min-height: 200rpx;
+  text-align: center;
+}
+
+.errorIcon {
+  width: 80rpx;
+  height: 80rpx;
+  color: $color-error;
+  margin-bottom: $spacing-md;
+}
+
+.errorText {
+  font-size: $font-size-md;
+  color: $color-text-secondary;
+  margin-bottom: $spacing-md;
+}
+
+.errorButton {
+  background: $color-primary;
+  color: $color-text-white;
+  border: none;
+  border-radius: $radius-button;
+  padding: $spacing-sm $spacing-lg;
+  font-size: $font-size-md;
+  transition: all $transition-base;
+  
+  &:active {
+    opacity: 0.8;
+    transform: scale(0.98);
+  }
+}
+
+.emptyContainer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: $spacing-xl;
+  min-height: 400rpx;
+  text-align: center;
+}
+
+.emptyIcon {
+  width: 120rpx;
+  height: 120rpx;
+  color: $color-text-tertiary;
+  margin-bottom: $spacing-md;
+}
+
+.emptyText {
+  font-size: $font-size-md;
+  color: $color-text-secondary;
+  margin-bottom: $spacing-md;
+}
+
+.emptyButton {
+  background: $color-primary;
+  color: $color-text-white;
+  border: none;
+  border-radius: $radius-button;
+  padding: $spacing-sm $spacing-lg;
+  font-size: $font-size-md;
+  transition: all $transition-base;
+  
+  &:active {
+    opacity: 0.8;
+    transform: scale(0.98);
+  }
+}
+
+.skeletonContainer {
+  background: $color-bg-card;
+  border-radius: $radius-md;
+  overflow: hidden;
+}
+
+.skeletonItem {
+  padding: $spacing-md;
+  border-bottom: 1rpx solid $color-border;
+}
+
+.skeletonItem:last-child {
+  border-bottom: none;
+}
+
+.skeletonAvatar {
+  width: 80rpx;
+  height: 80rpx;
+  background: linear-gradient(90deg, $color-bg-hover 25%, $color-bg-card 50%, $color-bg-hover 75%);
+  background-size: 200% 100%;
+  animation: loading 1.5s infinite;
+  border-radius: $radius-round;
+  margin-bottom: $spacing-md;
+}
+
+.skeletonLine {
+  height: 24rpx;
+  background: linear-gradient(90deg, $color-bg-hover 25%, $color-bg-card 50%, $color-bg-hover 75%);
+  background-size: 200% 100%;
+  animation: loading 1.5s infinite;
+  border-radius: $radius-sm;
+  margin-bottom: $spacing-sm;
+}
+
+.skeletonLine.short {
+  width: 60%;
+}
+
+.skeletonLine.medium {
+  width: 80%;
+}
+
+.skeletonLine.long {
+  width: 100%;
+}
+
+@keyframes loading {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.skeletonCard {
+  background: $color-bg-card;
+  border-radius: $radius-md;
+  overflow: hidden;
+  margin-bottom: $spacing-md;
+}
+
+.skeletonCover {
+  width: 100%;
+  height: 200rpx;
+  background: linear-gradient(90deg, $color-bg-hover 25%, $color-bg-card 50%, $color-bg-hover 75%);
+  background-size: 200% 100%;
+  animation: loading 1.5s infinite;
+}
+
+.skeletonContent {
+  padding: $spacing-md;
+}
+
+.skeletonTitle {
+  height: 32rpx;
+  background: linear-gradient(90deg, $color-bg-hover 25%, $color-bg-card 50%, $color-bg-hover 75%);
+  background-size: 200% 100%;
+  animation: loading 1.5s infinite;
+  border-radius: $radius-sm;
+  margin-bottom: $spacing-sm;
+  width: 80%;
+}
+
+.skeletonMeta {
+  display: flex;
+  gap: $spacing-md;
+  margin-bottom: $spacing-sm;
+}
+
+.skeletonMetaItem {
+  height: 20rpx;
+  background: linear-gradient(90deg, $color-bg-hover 25%, $color-bg-card 50%, $color-bg-hover 75%);
+  background-size: 200% 100%;
+  animation: loading 1.5s infinite;
+  border-radius: $radius-sm;
+  width: 100rpx;
+}
+
+.skeletonActions {
+  display: flex;
+  gap: $spacing-md;
+  padding-top: $spacing-md;
+  border-top: 1rpx solid $color-border;
+}
+
+.skeletonAction {
+  height: 32rpx;
+  background: linear-gradient(90deg, $color-bg-hover 25%, $color-bg-card 50%, $color-bg-hover 75%);
+  background-size: 200% 100%;
+  animation: loading 1.5s infinite;
+  border-radius: $radius-sm;
+  width: 80rpx;
+}

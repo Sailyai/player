@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+android/app/build/
+android/.gradle/
+android/captures/
+android/local.properties
+
+# Android SDK (downloaded locally)
+android-sdk/
+gradle-*.zip
+
+# IDE
+.vscode/
+.idea/
+
+# Taro
+.taro4.0/
+
+# Misc
+.DS_Store
+*.log
+.pai/

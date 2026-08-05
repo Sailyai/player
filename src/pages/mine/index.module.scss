@@ -1,0 +1,315 @@
+@use '@/styles/variables.scss' as *;
+
+.mineContainer {
+  min-height: 100vh;
+  background: $color-bg-page;
+  padding-bottom: 120rpx; // 底部安全区域
+}
+
+.mineHeader {
+  background: linear-gradient(135deg, $color-primary 0%, $color-primary-light 100%);
+  padding: $spacing-xl $page-padding $spacing-lg;
+  position: relative;
+}
+
+.mineContent {
+  background: $color-bg-card;
+  margin-top: -60rpx;
+  margin-left: $page-padding;
+  margin-right: $page-padding;
+  border-radius: $radius-lg;
+  padding: $spacing-xl;
+  position: relative;
+  z-index: 10;
+}
+
+.mineAvatar {
+  width: 120rpx;
+  height: 120rpx;
+  border-radius: 50%;
+  overflow: hidden;
+  margin: 0 auto $spacing-md;
+  border: 4rpx solid $color-bg-page;
+  box-shadow: $shadow-float;
+}
+
+.avatarImage {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.mineInfo {
+  text-align: center;
+  margin-bottom: $spacing-lg;
+}
+
+.mineNickname {
+  font-size: $font-size-xl;
+  font-weight: $font-weight-semibold;
+  color: $color-text-primary;
+  margin-bottom: $spacing-sm;
+}
+
+.mineBio {
+  font-size: $font-size-sm;
+  color: $color-text-secondary;
+  line-height: $line-height-normal;
+  margin-bottom: $spacing-md;
+}
+
+.mineStats {
+  display: flex;
+  justify-content: space-around;
+  padding: $spacing-md 0;
+  border-top: 1rpx solid $color-border;
+  border-bottom: 1rpx solid $color-border;
+}
+
+.statItem {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: $spacing-xs;
+}
+
+.statValue {
+  font-size: $font-size-lg;
+  font-weight: $font-weight-semibold;
+  color: $color-text-primary;
+}
+
+.statLabel {
+  font-size: $font-size-sm;
+  color: $color-text-secondary;
+}
+
+.mineActions {
+  display: flex;
+  gap: $spacing-md;
+  margin-bottom: $spacing-lg;
+}
+
+.actionButton {
+  flex: 1;
+  background: $color-primary;
+  color: $color-text-white;
+  border: none;
+  border-radius: $radius-button;
+  padding: $spacing-sm;
+  font-size: $font-size-md;
+  font-weight: $font-weight-medium;
+  transition: all $transition-base;
+  
+  &:active {
+    opacity: 0.8;
+    transform: scale(0.98);
+  }
+}
+
+.mineMenu {
+  background: $color-bg-card;
+  border-radius: $radius-lg;
+  overflow: hidden;
+  margin: $spacing-md;
+}
+
+.menuSection {
+  padding: $spacing-md 0;
+  border-bottom: 1rpx solid $color-border;
+}
+
+.menuSection:last-child {
+  border-bottom: none;
+}
+
+.menuTitle {
+  font-size: $font-size-md;
+  font-weight: $font-weight-semibold;
+  color: $color-text-primary;
+  margin-bottom: $spacing-md;
+  padding: 0 $spacing-md;
+}
+
+.menuList {
+  display: flex;
+  flex-direction: column;
+}
+
+.menuItem {
+  display: flex;
+  align-items: center;
+  padding: $spacing-md;
+  transition: all $transition-base;
+  
+  &:active {
+    background: $color-bg-hover;
+  }
+}
+
+.menuIcon {
+  width: 32rpx;
+  height: 32rpx;
+  color: $color-text-secondary;
+  margin-right: $spacing-md;
+}
+
+.menuText {
+  flex: 1;
+  font-size: $font-size-md;
+  color: $color-text-primary;
+}
+
+.menuArrow {
+  width: 16rpx;
+  height: 16rpx;
+  color: $color-text-tertiary;
+}
+
+.menuBadge {
+  background: $color-error;
+  color: $color-text-white;
+  font-size: $font-size-xs;
+  padding: $spacing-xs $spacing-sm;
+  border-radius: $radius-sm;
+  margin-left: $spacing-md;
+}
+
+.menuSwitch {
+  margin-left: auto;
+}
+
+.switch {
+  width: 48rpx;
+  height: 28rpx;
+  background: $color-border;
+  border-radius: $radius-button;
+  position: relative;
+  transition: all $transition-base;
+  
+  &.active {
+    background: $color-primary;
+  }
+  
+  &::after {
+    content: '';
+    position: absolute;
+    width: 24rpx;
+    height: 24rpx;
+    background: $color-text-white;
+    border-radius: 50%;
+    top: 2rpx;
+    left: 2rpx;
+    transition: all $transition-base;
+  }
+  
+  &.active::after {
+    left: 22rpx;
+  }
+}
+
+.version {
+  text-align: center;
+  font-size: $font-size-xs;
+  color: $color-text-tertiary;
+  padding: $spacing-md;
+  margin-top: $spacing-md;
+}
+
+// 编辑资料弹窗
+.editModal {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.8);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+}
+
+.modalContent {
+  background: $color-bg-card;
+  border-radius: $radius-lg;
+  padding: $spacing-xl;
+  width: 90%;
+  max-width: 600rpx;
+}
+
+.modalTitle {
+  font-size: $font-size-lg;
+  font-weight: $font-weight-semibold;
+  color: $color-text-primary;
+  margin-bottom: $spacing-lg;
+  text-align: center;
+}
+
+.formItem {
+  margin-bottom: $spacing-lg;
+}
+
+.formLabel {
+  font-size: $font-size-md;
+  color: $color-text-primary;
+  margin-bottom: $spacing-sm;
+  display: block;
+}
+
+.formInput {
+  width: 100%;
+  background: $color-bg-hover;
+  border: 1rpx solid $color-border;
+  border-radius: $radius-button;
+  padding: $spacing-sm;
+  font-size: $font-size-md;
+  color: $color-text-primary;
+  
+  &:focus {
+    border-color: $color-primary;
+  }
+}
+
+.formTextarea {
+  width: 100%;
+  background: $color-bg-hover;
+  border: 1rpx solid $color-border;
+  border-radius: $radius-button;
+  padding: $spacing-sm;
+  font-size: $font-size-md;
+  color: $color-text-primary;
+  min-height: 120rpx;
+  
+  &:focus {
+    border-color: $color-primary;
+  }
+}
+
+.modalActions {
+  display: flex;
+  gap: $spacing-md;
+  margin-top: $spacing-xl;
+}
+
+.modalButton {
+  flex: 1;
+  background: $color-primary;
+  color: $color-text-white;
+  border: none;
+  border-radius: $radius-button;
+  padding: $spacing-sm;
+  font-size: $font-size-md;
+  font-weight: $font-weight-medium;
+  transition: all $transition-base;
+  
+  &:active {
+    opacity: 0.8;
+    transform: scale(0.98);
+  }
+}
+
+.modalCancelButton {
+  background: $color-bg-hover;
+  color: $color-text-secondary;
+}

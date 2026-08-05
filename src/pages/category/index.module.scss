@@ -1,0 +1,210 @@
+@use '@/styles/variables.scss' as *;
+
+.categoryContainer {
+  min-height: 100vh;
+  background: $color-bg-page;
+  padding: $spacing-md $page-padding;
+}
+
+.categoryHeader {
+  padding: $spacing-md 0;
+  border-bottom: 1rpx solid $color-border;
+  margin-bottom: $spacing-md;
+}
+
+.categoryTitle {
+  font-size: $font-size-xl;
+  font-weight: $font-weight-semibold;
+  color: $color-text-primary;
+  text-align: center;
+  margin-bottom: $spacing-md;
+}
+
+.categorySearch {
+  margin-bottom: $spacing-md;
+}
+
+.categoryGrid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: $spacing-md;
+  padding: $spacing-md 0;
+}
+
+.categoryItem {
+  background: $color-bg-card;
+  border-radius: $radius-md;
+  padding: $spacing-lg;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  transition: all $transition-base;
+  border: 1rpx solid transparent;
+  
+  &:active {
+    transform: scale(0.98);
+    opacity: 0.9;
+    border-color: $color-primary;
+  }
+  
+  &.selected {
+    background: $color-primary;
+    border-color: $color-primary;
+    
+    .categoryIcon {
+      color: $color-text-white;
+    }
+    
+    .categoryName {
+      color: $color-text-white;
+    }
+    
+    .categoryCount {
+      color: rgba(255, 255, 255, 0.8);
+    }
+  }
+}
+
+.categoryIcon {
+  width: 80rpx;
+  height: 80rpx;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: $spacing-md;
+  font-size: $font-size-xl;
+  color: $color-text-primary;
+  transition: all $transition-base;
+}
+
+.categoryName {
+  font-size: $font-size-md;
+  font-weight: $font-weight-semibold;
+  color: $color-text-primary;
+  margin-bottom: $spacing-sm;
+  transition: all $transition-base;
+}
+
+.categoryCount {
+  font-size: $font-size-sm;
+  color: $color-text-tertiary;
+  transition: all $transition-base;
+}
+
+.categoryDescription {
+  font-size: $font-size-xs;
+  color: $color-text-secondary;
+  margin-top: $spacing-sm;
+  line-height: $line-height-tight;
+  transition: all $transition-base;
+}
+
+.selectedCategories {
+  margin-top: $spacing-lg;
+  padding-top: $spacing-lg;
+  border-top: 1rpx solid $color-border;
+}
+
+.selectedTitle {
+  font-size: $font-size-md;
+  font-weight: $font-weight-semibold;
+  color: $color-text-primary;
+  margin-bottom: $spacing-md;
+}
+
+.selectedList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: $spacing-sm;
+}
+
+.selectedTag {
+  background: $color-primary;
+  color: $color-text-white;
+  padding: $spacing-sm $spacing-lg;
+  border-radius: $radius-button;
+  font-size: $font-size-sm;
+  display: flex;
+  align-items: center;
+  gap: $spacing-xs;
+  
+  &:active {
+    opacity: 0.8;
+    transform: scale(0.98);
+  }
+}
+
+.tagRemove {
+  width: 24rpx;
+  height: 24rpx;
+  color: $color-text-white;
+  font-size: $font-size-xs;
+}
+
+.clearButton {
+  background: $color-bg-card;
+  color: $color-text-secondary;
+  border: 1rpx solid $color-border;
+  border-radius: $radius-button;
+  padding: $spacing-sm $spacing-lg;
+  font-size: $font-size-md;
+  transition: all $transition-base;
+  margin-top: $spacing-md;
+  
+  &:active {
+    opacity: 0.8;
+    transform: scale(0.98);
+  }
+}
+
+.searchButton {
+  background: $color-primary;
+  color: $color-text-white;
+  border: none;
+  border-radius: $radius-button;
+  padding: $spacing-sm $spacing-lg;
+  font-size: $font-size-md;
+  font-weight: $font-weight-medium;
+  transition: all $transition-base;
+  margin-top: $spacing-md;
+  
+  &:active {
+    opacity: 0.8;
+    transform: scale(0.98);
+  }
+}
+
+// 分类颜色主题
+.categoryMusic {
+  background: linear-gradient(135deg, #FF6B6B 0%, #FF8E8E 100%);
+}
+
+.categoryDance {
+  background: linear-gradient(135deg, #4ECDC4 0%, #7EDDD6 100%);
+}
+
+.categoryGame {
+  background: linear-gradient(135deg, #45B7D1 0%, #74C7E3 100%);
+}
+
+.categoryTech {
+  background: linear-gradient(135deg, #96CEB4 0%, #B8DCC6 100%);
+}
+
+.categoryFood {
+  background: linear-gradient(135deg, #FFEAA7 0%, #FFECB3 100%);
+}
+
+.categoryTravel {
+  background: linear-gradient(135deg, #DDA0DD 0%, #E6B3E6 100%);
+}
+
+.categorySports {
+  background: linear-gradient(135deg, #98D8C8 0%, #B8E5DC 100%);
+}
+
+.categoryComedy {
+  background: linear-gradient(135deg, #F7DC6F 0%, #F9E79F 100%);
+}
