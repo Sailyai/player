@@ -54,6 +54,13 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+
+    // 导出 APK 固定命名为 NASvideo.apk
+    applicationVariants.all {
+        outputs.all {
+            (this as com.android.build.gradle.internal.api.BaseVariantOutputImpl).outputFileName = "NASvideo.apk"
+        }
+    }
 }
 
 dependencies {
@@ -78,4 +85,9 @@ dependencies {
     implementation("com.hierynomus:smbj:0.13.0")
     implementation("org.slf4j:slf4j-api:2.0.13")
     implementation("com.github.tony19:logback-android:3.0.0")
+
+    // SAF 本地文件夹访问
+    implementation("androidx.documentfile:documentfile:1.0.1")
+
+    testImplementation("junit:junit:4.13.2")
 }

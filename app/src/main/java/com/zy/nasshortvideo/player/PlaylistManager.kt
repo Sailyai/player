@@ -1,7 +1,9 @@
 package com.zy.nasshortvideo.player
 
 import android.content.Context
+import android.net.Uri
 import android.util.Log
+import androidx.documentfile.provider.DocumentFile
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -16,10 +18,17 @@ import java.util.Collections
 
 /**
  * 播放列表管理 + 随机/顺序模式
+ * - SMB 远程：扫描 NAS 共享目录
+ * - 本机文件夹：扫描手机本地所选目录（SAF）
  */
-class PlaylistManager(private val config: NasConfig) {
+class PlaylistManager(
+    private val config: NasConfig,
+    private val context: Context? = null
+) {
+    private val isLocal = config.sourceType == "local"
 
-    val client: SmbClient = SmbClient(config)
+    /** SMB 模式才创建客户端，本地模式为 null */
+    val client: SmbClient? = if (isLocal) null else SmbClient(config)
 
     private var originalList: List<NasFile> = emptyList()
     private var playList: List<NasFile> = emptyList()
@@ -29,12 +38,24 @@ class PlaylistManager(private val config: NasConfig) {
     val current: NasFile? get() = playList.getOrNull(currentIndex)
 
     suspend fun load(): Result<Int> = runCatching {
-        val files = client.listVideoFiles()
-        if (files.isEmpty()) throw RuntimeException("目录里没有视频文件")
+        val files = if (isLocal) loadLocalFiles() else client!!.listVideoFiles()
+        if (files.isEmpty()) throw RuntimeException("文件夹里没有视频文件")
         originalList = files
         playList = if (config.randomMode) files.shuffled() else files
         currentIndex = 0
         playList.size
+    }
+
+    /** 本机文件夹：遍历所选目录下的视频文件 */
+    private fun loadLocalFiles(): List<NasFile> {
+        val ctx = context ?: throw RuntimeException("本地模式缺少上下文")
+        val uri = Uri.parse(config.localTreeUri)
+        val root = DocumentFile.fromTreeUri(ctx, uri)
+            ?: throw RuntimeException("无法访问所选文件夹，请返回设置重新选择")
+        return root.listFiles()
+            .filter { it.isFile && SmbClient.isVideoFile(it.name ?: "") }
+            .map { NasFile(it.name ?: "未命名", it.uri.toString(), it.length()) }
+            .sortedBy { it.name.lowercase() }
     }
 
     /** 切换随机/顺序模式（重新洗牌） */
@@ -69,5 +90,7 @@ class PlaylistManager(private val config: NasConfig) {
         return playList[page % playList.size]
     }
 
-    fun close() = client.close()
+    fun close() {
+        client?.close()
+    }
 }

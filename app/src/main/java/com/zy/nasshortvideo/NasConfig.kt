@@ -14,9 +14,14 @@ data class NasConfig(
     val username: String = "guest", // 用户名
     val password: String = "",      // 密码
     val domain: String = "",        // 域，一般留空
-    val randomMode: Boolean = false // true=随机播放 false=顺序播放
+    val randomMode: Boolean = false, // true=随机播放 false=顺序播放
+    val sourceType: String = "smb", // "smb"=SMB远程 "local"=本机文件夹
+    val localTreeUri: String = "",  // 本机文件夹的 SAF tree Uri
+    val localDisplayPath: String = "" // 本机文件夹显示名
 ) {
-    val isComplete: Boolean get() = host.isNotBlank() && share.isNotBlank()
+    val isComplete: Boolean
+        get() = if (sourceType == "local") localTreeUri.isNotBlank()
+        else host.isNotBlank() && share.isNotBlank()
 }
 
 object ConfigStore {
@@ -29,6 +34,9 @@ object ConfigStore {
     private const val K_PASS = "password"
     private const val K_DOMAIN = "domain"
     private const val K_RANDOM = "random"
+    private const val K_SOURCE = "sourceType"
+    private const val K_TREE_URI = "localTreeUri"
+    private const val K_LOCAL_PATH = "localDisplayPath"
 
     fun load(context: Context): NasConfig {
         val sp: SharedPreferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -40,7 +48,10 @@ object ConfigStore {
             username = sp.getString(K_USER, "guest") ?: "guest",
             password = sp.getString(K_PASS, "") ?: "",
             domain = sp.getString(K_DOMAIN, "") ?: "",
-            randomMode = sp.getBoolean(K_RANDOM, false)
+            randomMode = sp.getBoolean(K_RANDOM, false),
+            sourceType = sp.getString(K_SOURCE, "smb") ?: "smb",
+            localTreeUri = sp.getString(K_TREE_URI, "") ?: "",
+            localDisplayPath = sp.getString(K_LOCAL_PATH, "") ?: ""
         )
     }
 
@@ -55,6 +66,9 @@ object ConfigStore {
             .putString(K_PASS, c.password)
             .putString(K_DOMAIN, c.domain.trim())
             .putBoolean(K_RANDOM, c.randomMode)
+            .putString(K_SOURCE, c.sourceType)
+            .putString(K_TREE_URI, c.localTreeUri)
+            .putString(K_LOCAL_PATH, c.localDisplayPath)
             .apply()
     }
 }

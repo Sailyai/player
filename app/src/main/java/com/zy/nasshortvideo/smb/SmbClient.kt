@@ -1,22 +1,35 @@
 package com.zy.nasshortvideo.smb
 
+import com.hierynomus.msdtyp.AccessMask
+import com.hierynomus.msfscc.FileAttributes
+import com.hierynomus.mssmb2.SMB2CreateDisposition
+import com.hierynomus.mssmb2.SMB2ShareAccess
 import com.hierynomus.mssmb2.SMBApiException
 import com.hierynomus.smbj.SMBClient
+import com.hierynomus.smbj.SmbConfig
 import com.hierynomus.smbj.auth.AuthenticationContext
 import com.hierynomus.smbj.share.DiskShare
 import com.hierynomus.smbj.share.File
 import com.zy.nasshortvideo.NasConfig
 import java.io.InputStream
+import java.util.EnumSet
+import java.util.concurrent.TimeUnit
 
 /**
  * SMB 连接封装（smbj）
  * - 连接绿联 NAS（支持 SMB2/3）
- * - 列目录视频文件
+ * - 列目录视频文件 / 子目录
  * - 打开随机读流（供播放器 seek 用）
  */
 class SmbClient(private val config: NasConfig) {
 
-    private val client: SMBClient = SMBClient()
+    private val client: SMBClient = SMBClient(
+        SmbConfig.builder()
+            .withSoTimeout(60, TimeUnit.SECONDS)
+            .withReadTimeout(120, TimeUnit.SECONDS)
+            .withWriteTimeout(120, TimeUnit.SECONDS)
+            .build()
+    )
 
     private var share: DiskShare? = null
 
@@ -39,6 +52,19 @@ class SmbClient(private val config: NasConfig) {
         return diskShare
     }
 
+    /** 打开共享内的文件（正确的 smbj 参数顺序） */
+    private fun open(path: String): File {
+        val s = connect()
+        return s.openFile(
+            normalize(path),
+            EnumSet.of(AccessMask.GENERIC_READ),
+            EnumSet.of(FileAttributes.FILE_ATTRIBUTE_NORMAL),
+            SMB2ShareAccess.ALL,
+            SMB2CreateDisposition.FILE_OPEN,
+            null
+        )
+    }
+
     /** 列出指定目录下的视频文件（只列当前目录，不递归） */
     fun listVideoFiles(): List<NasFile> = try {
         val s = connect()
@@ -59,12 +85,22 @@ class SmbClient(private val config: NasConfig) {
         throw RuntimeException("SMB 错误 ${e.statusCode}: ${e.message}", e)
     }
 
+    /** 列出指定目录下的子目录（供目录浏览） */
+    fun listDirs(path: String): List<String> = try {
+        val s = connect()
+        val dir = normalize(path)
+        s.list(dir).filter { info ->
+            !info.fileName.startsWith(".") &&
+                    (info.fileAttributes and FILE_ATTR_DIRECTORY) != 0L
+        }.map { it.fileName }
+            .sortedBy { it.lowercase() }
+    } catch (e: SMBApiException) {
+        throw RuntimeException("SMB 错误 ${e.statusCode}: ${e.message}", e)
+    }
+
     /** 获取文件大小 */
     fun fileSize(path: String): Long {
-        val s = connect()
-        val f = s.openFile(normalize(path), java.util.EnumSet.of(
-            com.hierynomus.msdtyp.AccessMask.FILE_READ_DATA
-        ), null, null, null, null) as File
+        val f = open(path)
         try {
             return f.fileInformation.standardInformation.endOfFile
         } finally {
@@ -73,15 +109,11 @@ class SmbClient(private val config: NasConfig) {
     }
 
     /**
-     * 打开 SMB 输入流（支持从 offset 开始读，供 ExoPlayer seek）
-     * 注意：返回的流是顺序流，seek 时会重新打开连接
+     * 打开 SMB 输入流，从 offset 处开始读（供 ExoPlayer seek，零开销定位）
      */
-    fun openStream(path: String): InputStream {
-        val s = connect()
-        val f = s.openFile(normalize(path), java.util.EnumSet.of(
-            com.hierynomus.msdtyp.AccessMask.FILE_READ_DATA
-        ), null, null, null, null) as File
-        return SmbInputStream(f)
+    fun openStream(path: String, offset: Long = 0L): InputStream {
+        val f = open(path)
+        return SmbInputStream(f, offset)
     }
 
     fun testConnection(): String {
@@ -126,12 +158,12 @@ data class NasFile(
 )
 
 /**
- * SMB 文件输入流：顺序读取
+ * SMB 文件输入流：从 offset 处开始顺序读取
  * smbj 的 read 需要 fileOffset，这里自行维护文件偏移
  */
-class SmbInputStream(private val file: File) : InputStream() {
+class SmbInputStream(private val file: File, startOffset: Long = 0L) : InputStream() {
     private var closed = false
-    private var filePos = 0L
+    private var filePos = startOffset
     private val oneByte = ByteArray(1)
 
     override fun read(): Int {

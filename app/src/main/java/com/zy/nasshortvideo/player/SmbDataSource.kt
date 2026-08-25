@@ -16,7 +16,7 @@ import java.io.InputStream
  *
  * 支持:
  * - 顺序读取（流式播放）
- * - seek（随机读）：重新打开 SMB 流并跳过 offset 字节
+ * - seek（随机读）：SMB 本身支持按偏移读，直接从 offset 打开，零开销
  */
 class SmbDataSource(
     private val clientProvider: () -> SmbClient
@@ -39,19 +39,9 @@ class SmbDataSource(
         var size = C.LENGTH_UNSET.toLong()
         runCatching { size = client.fileSize(path) }
 
-        // 打开流并跳到指定偏移
+        // SMB 支持按偏移随机读，seek 时直接从 dataSpec.position 打开
         val skipBytes = dataSpec.position
-        val s = client.openStream(path)
-        if (skipBytes > 0) {
-            var toSkip = skipBytes
-            val skipBuf = ByteArray(64 * 1024)
-            while (toSkip > 0) {
-                val n = s.read(skipBuf, 0, minOf(toSkip, skipBuf.size.toLong()).toInt())
-                if (n < 0) throw IOException("EOF while seeking to $skipBytes")
-                toSkip -= n
-            }
-        }
-        stream = s
+        stream = client.openStream(path, skipBytes)
         remaining = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
             dataSpec.length
         } else if (size != C.LENGTH_UNSET.toLong()) {
