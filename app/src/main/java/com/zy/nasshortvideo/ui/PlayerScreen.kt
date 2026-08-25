@@ -1,9 +1,19 @@
 package com.zy.nasshortvideo.ui
 
+import android.content.pm.ActivityInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.view.ViewGroup
+import java.io.InputStream
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.VerticalPager
@@ -19,7 +29,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
@@ -38,6 +51,9 @@ import androidx.media3.ui.PlayerView
 import com.zy.nasshortvideo.NasConfig
 import com.zy.nasshortvideo.player.PlaylistManager
 import com.zy.nasshortvideo.player.SmbDataSource
+import com.zy.nasshortvideo.smb.NasFile
+import com.zy.nasshortvideo.smb.SmbClient
+import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -70,6 +86,17 @@ fun PlayerScreen(
     var randomMode by remember { mutableStateOf(config.randomMode) }
     val isLocal = config.sourceType == "local"
     val playlist = remember { PlaylistManager(config, context) }
+
+    // 全屏横屏切换（configChanges 已声明，旋转不重建、状态保留）
+    var isFullscreen by remember { mutableStateOf(false) }
+    fun toggleFullscreen() {
+        isFullscreen = !isFullscreen
+        activity.requestedOrientation = if (isFullscreen) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+    }
 
     // 沉浸式全屏：隐藏状态栏和导航栏（滑动可临时唤出），离开播放页时恢复
     DisposableEffect(Unit) {
@@ -201,20 +228,24 @@ fun PlayerScreen(
                     }
                 }
 
-                // 翻页监听：换源播放
+                // 翻页监听：换源播放（图片页则暂停播放，仅显示图片）
                 LaunchedEffect(pagerState.currentPage, pagerState.isScrollInProgress) {
                     snapshotFlow { pagerState.currentPage }
                         .collect { page ->
                             playerError = null
                             val f = playlist.getForPage(page) ?: return@collect
-                            val uri = if (isLocal) {
-                                android.net.Uri.parse(f.path)
+                            if (f.isImage) {
+                                player.pause()
                             } else {
-                                android.net.Uri.parse("nassmb://share/${f.path}")
+                                val uri = if (isLocal) {
+                                    android.net.Uri.parse(f.path)
+                                } else {
+                                    android.net.Uri.parse("nassmb://share/${f.path}")
+                                }
+                                player.setMediaItem(MediaItem.fromUri(uri))
+                                player.prepare()
+                                player.play()
                             }
-                            player.setMediaItem(MediaItem.fromUri(uri))
-                            player.prepare()
-                            player.play()
                         }
                 }
 
@@ -256,10 +287,14 @@ fun PlayerScreen(
                     state = pagerState,
                     modifier = Modifier.fillMaxSize()
                 ) { page ->
+                    val file = playlist.getForPage(page)
                     VideoPage(
+                        file = file,
+                        isLocal = isLocal,
+                        client = playlist.client,
                         player = player,
                         isActive = pagerState.currentPage == page,
-                        onTap = ::togglePlayPause
+                        onTap = { if (file?.isImage != true) togglePlayPause() }
                     )
                 }
 
@@ -313,6 +348,7 @@ fun PlayerScreen(
                     }
                 }
 
+                if (!isFullscreen) {
                 // 顶部信息条（渐变遮罩保证可读性）
                 Box(
                     modifier = Modifier
@@ -363,6 +399,13 @@ fun PlayerScreen(
                                     tint = Color.White
                                 )
                             }
+                            IconButton(onClick = { toggleFullscreen() }) {
+                                Icon(
+                                    Icons.Filled.Fullscreen,
+                                    contentDescription = "全屏",
+                                    tint = Color.White
+                                )
+                            }
                             IconButton(onClick = onOpenConfig) {
                                 Icon(
                                     Icons.Filled.Settings,
@@ -380,7 +423,9 @@ fun PlayerScreen(
                         }
                     }
                 }
+                }
 
+                if (!isFullscreen) {
                 // 底部：文件名 + 进度/时长 + 序号 + 随机/顺序
                 Column(
                     modifier = Modifier
@@ -404,25 +449,29 @@ fun PlayerScreen(
                         maxLines = 2,
                         textAlign = TextAlign.Center
                     )
-                    // 进度条
-                    val progress = if (durationMs > 0) {
-                        (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
-                    } else 0f
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(3.dp),
-                        color = Accent,
-                        trackColor = Color(0x33FFFFFF)
-                    )
+                    // 进度条（可拖动 seek，图片页不显示）
+                    if (cur?.isImage != true) {
+                        Slider(
+                            value = positionMs.toFloat().coerceIn(0f, durationMs.toFloat().coerceAtLeast(1f)),
+                            onValueChange = { va -> player.seekTo(va.toLong()) },
+                            valueRange = 0f..durationMs.toFloat().coerceAtLeast(1f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(28.dp),
+                            colors = SliderDefaults.colors(
+                                thumbColor = Accent,
+                                activeTrackColor = Accent,
+                                inactiveTrackColor = Color(0x33FFFFFF)
+                            )
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            "${formatTime(positionMs)} / ${formatTime(durationMs)}",
+                            if (cur?.isImage == true) "图片" else "${formatTime(positionMs)} / ${formatTime(durationMs)}",
                             color = Color.White.copy(alpha = 0.7f),
                             fontSize = 11.sp
                         )
@@ -454,6 +503,25 @@ fun PlayerScreen(
                                     selectedLabelColor = Color.White
                                 )
                             )
+                        }
+                    }
+                }
+                }
+
+                // 全屏时：右上角退出全屏 / 退出
+                if (isFullscreen) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .statusBarsPadding()
+                            .padding(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        IconButton(onClick = { toggleFullscreen() }) {
+                            Icon(Icons.Filled.FullscreenExit, "退出全屏", tint = Color.White)
+                        }
+                        IconButton(onClick = onExit) {
+                            Icon(Icons.Filled.Close, "退出", tint = Color.White)
                         }
                     }
                 }
@@ -502,43 +570,157 @@ private fun formatTime(ms: Long): String {
 }
 
 /**
- * 单页视频渲染：AndroidView 复用同一个 ExoPlayer
- * 非当前页不渲染视频画面（避免闪烁）
+ * 单页渲染：视频用 AndroidView 复用 ExoPlayer，图片用 Image
+ * 非当前页不渲染画面（避免闪烁）
+ * 支持双指缩放 + 拖动查看 + 一键还原
  */
 @Composable
 fun VideoPage(
+    file: NasFile?,
+    isLocal: Boolean,
+    client: SmbClient?,
     player: ExoPlayer,
     isActive: Boolean,
     onTap: () -> Unit
 ) {
+    val context = LocalContext.current
+    var scale by remember { mutableStateOf(1f) }
+    var offsetX by remember { mutableStateOf(0f) }
+    var offsetY by remember { mutableStateOf(0f) }
+    val isImage = file?.isImage == true
+
+    // 图片位图（后台加载）
+    var bitmap by remember(file?.path) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(file?.path) {
+        if (!isImage) return@LaunchedEffect
+        bitmap = withContext(Dispatchers.IO) {
+            runCatching {
+                val input: InputStream? = if (isLocal) {
+                    context.contentResolver.openInputStream(Uri.parse(file!!.path))
+                } else {
+                    client?.openStream(file!!.path, 0L)
+                }
+                input?.use { BitmapFactory.decodeStream(it) }
+            }.getOrNull()
+        }
+    }
+
+    // 手势：单击播放/暂停；双指缩放+平移（只在双指时消费事件，单指交给 VerticalPager 滑动）
+    val gestureModifier = Modifier
+        .pointerInput(Unit) { detectTapGestures(onTap = { onTap() }) }
+        .pointerInput(Unit) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false)
+                do {
+                    val event = awaitPointerEvent()
+                    val pressedCount = event.changes.count { it.pressed }
+                    if (pressedCount >= 2) {
+                        val zoom = event.calculateZoom()
+                        val pan = event.calculatePan()
+                        val ns = (scale * zoom).coerceIn(1f, 4f)
+                        scale = ns
+                        if (ns > 1.001f) {
+                            offsetX += pan.x
+                            offsetY += pan.y
+                        } else {
+                            offsetX = 0f
+                            offsetY = 0f
+                        }
+                        event.changes.forEach { it.consume() }
+                    }
+                } while (event.changes.any { it.pressed })
+            }
+        }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(Unit) { detectTapGestures { onTap() } }
+            .then(gestureModifier)
     ) {
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    useController = false
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
+        if (isImage) {
+            val bmp = bitmap
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = file?.name,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = offsetX
+                            translationY = offsetY
+                        }
+                )
+            } else {
+                CircularProgressIndicator(
+                    modifier = Modifier.align(Alignment.Center),
+                    color = Color.White
+                )
+            }
+        } else {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        useController = false
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                    }
+                },
+                update = { view ->
+                    if (isActive) {
+                        if (view.player != player) view.player = player
+                        view.visibility = android.view.View.VISIBLE
+                    } else {
+                        view.visibility = android.view.View.INVISIBLE
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = offsetX
+                        translationY = offsetY
+                    }
+            )
+        }
+
+        // 放大后的一键还原按钮
+        if (scale > 1.001f || abs(offsetX) > 1f || abs(offsetY) > 1f) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = Color(0x99000000),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 16.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .clickableNoRipple {
+                            scale = 1f
+                            offsetX = 0f
+                            offsetY = 0f
+                        }
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                ) {
+                    Icon(
+                        Icons.Filled.Refresh,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
                     )
-                    setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                    Text("还原", color = Color.White, fontSize = 13.sp)
                 }
-            },
-            update = { view ->
-                if (isActive) {
-                    if (view.player != player) view.player = player
-                    view.visibility = android.view.View.VISIBLE
-                } else {
-                    // 非当前页：隐藏
-                    view.visibility = android.view.View.INVISIBLE
-                }
-            },
-            modifier = Modifier.fillMaxSize()
-        )
+            }
+        }
     }
 }

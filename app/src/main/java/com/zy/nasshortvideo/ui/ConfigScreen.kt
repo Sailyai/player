@@ -65,6 +65,7 @@ fun ConfigScreen(
     var password by remember { mutableStateOf(initial.password) }
     var domain by remember { mutableStateOf(initial.domain) }
     var randomMode by remember { mutableStateOf(initial.randomMode) }
+    var showImages by remember { mutableStateOf(initial.showImages) }
     var localTreeUri by remember { mutableStateOf(initial.localTreeUri) }
     var localDisplayPath by remember { mutableStateOf(initial.localDisplayPath) }
     var testing by remember { mutableStateOf(false) }
@@ -265,24 +266,42 @@ fun ConfigScreen(
                 color = CardBg,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
                 ) {
-                    Text("随机播放", color = Color.White, fontSize = 15.sp)
-                    Switch(
-                        checked = randomMode,
-                        onCheckedChange = { randomMode = it },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = Accent,
-                            uncheckedThumbColor = Color.Gray,
-                            uncheckedTrackColor = Color(0xFF3A3A3C)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("随机播放", color = Color.White, fontSize = 15.sp)
+                        Switch(
+                            checked = randomMode,
+                            onCheckedChange = { randomMode = it },
+                            colors = switchColors()
                         )
-                    )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("显示图片", color = Color.White, fontSize = 15.sp)
+                            Text(
+                                "将文件夹中的图片一并显示",
+                                color = Color.Gray,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Switch(
+                            checked = showImages,
+                            onCheckedChange = { showImages = it },
+                            colors = switchColors()
+                        )
+                    }
                 }
             }
 
@@ -381,7 +400,8 @@ fun ConfigScreen(
                                 randomMode = randomMode,
                                 sourceType = sourceType,
                                 localTreeUri = localTreeUri,
-                                localDisplayPath = localDisplayPath
+                                localDisplayPath = localDisplayPath,
+                                showImages = showImages
                             )
                         )
                     },
@@ -458,6 +478,14 @@ private fun SectionCard(title: String, content: @Composable ColumnScope.() -> Un
         content()
     }
 }
+
+@Composable
+private fun switchColors() = SwitchDefaults.colors(
+    checkedThumbColor = Color.White,
+    checkedTrackColor = Accent,
+    uncheckedThumbColor = Color.Gray,
+    uncheckedTrackColor = Color(0xFF3A3A3C)
+)
 
 @Composable
 private fun darkFieldColors() = OutlinedTextFieldDefaults.colors(

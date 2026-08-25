@@ -38,23 +38,32 @@ class PlaylistManager(
     val current: NasFile? get() = playList.getOrNull(currentIndex)
 
     suspend fun load(): Result<Int> = runCatching {
-        val files = if (isLocal) loadLocalFiles() else client!!.listVideoFiles()
-        if (files.isEmpty()) throw RuntimeException("文件夹里没有视频文件")
+        val files = if (isLocal) loadLocalFiles() else client!!.listMediaFiles(config.showImages)
+        if (files.isEmpty()) throw RuntimeException("文件夹里没有可播放的媒体文件")
         originalList = files
         playList = if (config.randomMode) files.shuffled() else files
         currentIndex = 0
         playList.size
     }
 
-    /** 本机文件夹：遍历所选目录下的视频文件 */
+    /** 本机文件夹：遍历所选目录下的视频/图片文件 */
     private fun loadLocalFiles(): List<NasFile> {
         val ctx = context ?: throw RuntimeException("本地模式缺少上下文")
         val uri = Uri.parse(config.localTreeUri)
         val root = DocumentFile.fromTreeUri(ctx, uri)
             ?: throw RuntimeException("无法访问所选文件夹，请返回设置重新选择")
         return root.listFiles()
-            .filter { it.isFile && SmbClient.isVideoFile(it.name ?: "") }
-            .map { NasFile(it.name ?: "未命名", it.uri.toString(), it.length()) }
+            .filter { it.isFile &&
+                (SmbClient.isVideoFile(it.name ?: "") ||
+                 (config.showImages && SmbClient.isImageFile(it.name ?: ""))) }
+            .map {
+                NasFile(
+                    name = it.name ?: "未命名",
+                    path = it.uri.toString(),
+                    size = it.length(),
+                    isImage = SmbClient.isImageFile(it.name ?: "")
+                )
+            }
             .sortedBy { it.name.lowercase() }
     }
 

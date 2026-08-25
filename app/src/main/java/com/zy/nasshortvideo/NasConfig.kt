@@ -17,7 +17,8 @@ data class NasConfig(
     val randomMode: Boolean = false, // true=随机播放 false=顺序播放
     val sourceType: String = "smb", // "smb"=SMB远程 "local"=本机文件夹
     val localTreeUri: String = "",  // 本机文件夹的 SAF tree Uri
-    val localDisplayPath: String = "" // 本机文件夹显示名
+    val localDisplayPath: String = "", // 本机文件夹显示名
+    val showImages: Boolean = false // 是否显示图片
 ) {
     val isComplete: Boolean
         get() = if (sourceType == "local") localTreeUri.isNotBlank()
@@ -37,6 +38,7 @@ object ConfigStore {
     private const val K_SOURCE = "sourceType"
     private const val K_TREE_URI = "localTreeUri"
     private const val K_LOCAL_PATH = "localDisplayPath"
+    private const val K_SHOW_IMAGES = "showImages"
 
     fun load(context: Context): NasConfig {
         val sp: SharedPreferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -51,7 +53,8 @@ object ConfigStore {
             randomMode = sp.getBoolean(K_RANDOM, false),
             sourceType = sp.getString(K_SOURCE, "smb") ?: "smb",
             localTreeUri = sp.getString(K_TREE_URI, "") ?: "",
-            localDisplayPath = sp.getString(K_LOCAL_PATH, "") ?: ""
+            localDisplayPath = sp.getString(K_LOCAL_PATH, "") ?: "",
+            showImages = sp.getBoolean(K_SHOW_IMAGES, false)
         )
     }
 
@@ -69,6 +72,7 @@ object ConfigStore {
             .putString(K_SOURCE, c.sourceType)
             .putString(K_TREE_URI, c.localTreeUri)
             .putString(K_LOCAL_PATH, c.localDisplayPath)
+            .putBoolean(K_SHOW_IMAGES, c.showImages)
             .apply()
     }
 }

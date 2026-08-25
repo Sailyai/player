@@ -65,25 +65,29 @@ class SmbClient(private val config: NasConfig) {
         )
     }
 
-    /** 列出指定目录下的视频文件（只列当前目录，不递归） */
-    fun listVideoFiles(): List<NasFile> = try {
+    /** 列出指定目录下的媒体文件（视频 + 可选图片，只列当前目录，不递归） */
+    fun listMediaFiles(includeImages: Boolean): List<NasFile> = try {
         val s = connect()
         val dir = config.path.trimStart('/').replace('\\', '/')
         val list = s.list(dir).filter { info ->
             !info.fileName.startsWith(".") &&
                     (info.fileAttributes and FILE_ATTR_DIRECTORY) == 0L &&
-                    isVideoFile(info.fileName)
+                    (isVideoFile(info.fileName) || (includeImages && isImageFile(info.fileName)))
         }.map { info ->
             NasFile(
                 name = info.fileName,
                 path = if (dir.isBlank()) info.fileName else "$dir/${info.fileName}",
-                size = info.endOfFile
+                size = info.endOfFile,
+                isImage = isImageFile(info.fileName)
             )
         }
         list.sortedBy { it.name.lowercase() }
     } catch (e: SMBApiException) {
         throw RuntimeException("SMB 错误 ${e.statusCode}: ${e.message}", e)
     }
+
+    /** 只列视频（兼容旧调用） */
+    fun listVideoFiles(): List<NasFile> = listMediaFiles(false)
 
     /** 列出指定目录下的子目录（供目录浏览） */
     fun listDirs(path: String): List<String> = try {
@@ -143,9 +147,18 @@ class SmbClient(private val config: NasConfig) {
             "m4v", "3gp", "ts", "mpg", "mpeg", "rmvb", "rm"
         )
 
+        private val IMAGE_EXT = setOf(
+            "jpg", "jpeg", "png", "gif", "bmp", "webp"
+        )
+
         fun isVideoFile(name: String): Boolean {
             val ext = name.substringAfterLast('.', "").lowercase()
             return ext in VIDEO_EXT
+        }
+
+        fun isImageFile(name: String): Boolean {
+            val ext = name.substringAfterLast('.', "").lowercase()
+            return ext in IMAGE_EXT
         }
     }
 }
@@ -154,7 +167,8 @@ class SmbClient(private val config: NasConfig) {
 data class NasFile(
     val name: String,
     val path: String,   // 相对共享根的路径，用 / 分隔
-    val size: Long
+    val size: Long,
+    val isImage: Boolean = false
 )
 
 /**
