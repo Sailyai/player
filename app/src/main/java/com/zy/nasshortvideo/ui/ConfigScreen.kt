@@ -1,5 +1,6 @@
 package com.zy.nasshortvideo.ui
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -15,21 +16,23 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.documentfile.provider.DocumentFile
 import com.zy.nasshortvideo.NasConfig
+import com.zy.nasshortvideo.SavedConfigEntry
+import com.zy.nasshortvideo.SavedConfigsStore
 import com.zy.nasshortvideo.smb.SmbClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -37,9 +40,57 @@ import kotlinx.coroutines.withContext
 
 // 主题色（品牌紫）
 private val Accent = Color(0xFF6C5CE7)
-private val Bg = Color(0xFF121212)
-private val CardBg = Color(0xFF1C1C1E)
-private val FieldBg = Color(0xFF232326)
+
+/** 设置页配色（日间/夜间模式） */
+private data class ConfigColors(
+    val bg: Color,
+    val cardBg: Color,
+    val fieldBg: Color,
+    val textPrimary: Color,
+    val textSecondary: Color,
+    val textHint: Color,
+    val border: Color,
+    val uncheckedThumb: Color,
+    val uncheckedTrack: Color
+)
+
+private val DarkColors = ConfigColors(
+    bg = Color(0xFF121212),
+    cardBg = Color(0xFF1C1C1E),
+    fieldBg = Color(0xFF232326),
+    textPrimary = Color.White,
+    textSecondary = Color.Gray,
+    textHint = Color(0xFF666666),
+    border = Color(0xFF444444),
+    uncheckedThumb = Color.Gray,
+    uncheckedTrack = Color(0xFF3A3A3C)
+)
+
+private val LightColors = ConfigColors(
+    bg = Color(0xFFF5F5F7),
+    cardBg = Color.White,
+    fieldBg = Color(0xFFF0F0F3),
+    textPrimary = Color(0xFF1A1A1A),
+    textSecondary = Color(0xFF6E6E73),
+    textHint = Color(0xFF9A9AA0),
+    border = Color(0xFFD1D1D6),
+    uncheckedThumb = Color(0xFF8E8E93),
+    uncheckedTrack = Color(0xFFE0E0E3)
+)
+
+private val LocalConfigColors = staticCompositionLocalOf { DarkColors }
+
+/** 日间/夜间模式持久化 */
+private object ThemeStore {
+    private const val PREFS = "theme_prefs"
+    private const val K_DARK = "is_dark"
+    fun load(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(K_DARK, true)
+    fun save(context: Context, isDark: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(K_DARK, isDark).apply()
+    }
+}
 
 /**
  * 设置页：
@@ -51,11 +102,15 @@ private val FieldBg = Color(0xFF232326)
 @Composable
 fun ConfigScreen(
     initial: NasConfig,
+    autoErrorMessage: String? = null,
     onSave: (NasConfig) -> Unit,
     onBack: () -> Unit,
     onExit: () -> Unit
 ) {
     val context = LocalContext.current
+    // 日间/夜间模式（右上角切换，持久化保存）
+    var isDark by rememberSaveable { mutableStateOf(ThemeStore.load(context)) }
+    val colors = if (isDark) DarkColors else LightColors
     var sourceType by remember { mutableStateOf(initial.sourceType) }
     var host by remember { mutableStateOf(initial.host) }
     var port by remember { mutableStateOf(initial.port.toString()) }
@@ -71,6 +126,11 @@ fun ConfigScreen(
     var testing by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<String?>(null) }
     var showBrowser by remember { mutableStateOf(false) }
+    var showSaveDialog by remember { mutableStateOf(false) }
+    var showLoadDialog by remember { mutableStateOf(false) }
+    // 载入列表中的"修改"弹窗状态
+    var editingEntry by remember { mutableStateOf<SavedConfigEntry?>(null) }
+    var displayedAutoError by remember(autoErrorMessage) { mutableStateOf(autoErrorMessage) }
     val scope = rememberCoroutineScope()
 
     // 本机文件夹选择（SAF，无需存储权限，授权可持久化）
@@ -97,8 +157,9 @@ fun ConfigScreen(
         return root.listFiles().count { it.isFile && SmbClient.isVideoFile(it.name ?: "") }
     }
 
+    CompositionLocalProvider(LocalConfigColors provides colors) {
     Scaffold(
-        containerColor = Bg,
+        containerColor = colors.bg,
         topBar = {
             TopAppBar(
                 title = { Text("设置", fontSize = 18.sp) },
@@ -107,13 +168,26 @@ fun ConfigScreen(
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "返回",
-                            tint = Color.White
+                            tint = colors.textPrimary
+                        )
+                    }
+                },
+                actions = {
+                    // 日间/夜间模式切换
+                    IconButton(onClick = {
+                        isDark = !isDark
+                        ThemeStore.save(context, isDark)
+                    }) {
+                        Icon(
+                            if (isDark) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                            contentDescription = if (isDark) "切换日间模式" else "切换夜间模式",
+                            tint = colors.textPrimary
                         )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = CardBg,
-                    titleContentColor = Color.White
+                    containerColor = colors.cardBg,
+                    titleContentColor = colors.textPrimary
                 )
             )
         }
@@ -126,11 +200,42 @@ fun ConfigScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // 自动连接失败提示
+            displayedAutoError?.let { msg ->
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xFF3D1C1C),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.Warning,
+                            contentDescription = null,
+                            tint = Color(0xFFEF5350),
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            msg,
+                            color = Color(0xFFFFCDD2),
+                            fontSize = 13.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = { displayedAutoError = null }, modifier = Modifier.size(24.dp)) {
+                            Icon(Icons.Filled.Close, "关闭", tint = Color.Gray, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+
             SectionTitle("视频来源")
             TabRow(
                 selectedTabIndex = if (sourceType == "smb") 0 else 1,
-                containerColor = CardBg,
-                contentColor = Color.White,
+                containerColor = colors.cardBg,
+                contentColor = colors.textPrimary,
                 indicator = { tabPositions ->
                     TabRowDefaults.SecondaryIndicator(
                         modifier = with(TabRowDefaults) {
@@ -144,15 +249,15 @@ fun ConfigScreen(
                     selected = sourceType == "smb",
                     onClick = { sourceType = "smb"; testResult = null },
                     text = { Text("SMB 远程", fontSize = 14.sp) },
-                    selectedContentColor = Color.White,
-                    unselectedContentColor = Color.Gray
+                    selectedContentColor = colors.textPrimary,
+                    unselectedContentColor = colors.textSecondary
                 )
                 Tab(
                     selected = sourceType == "local",
                     onClick = { sourceType = "local"; testResult = null },
                     text = { Text("本机文件夹", fontSize = 14.sp) },
-                    selectedContentColor = Color.White,
-                    unselectedContentColor = Color.Gray
+                    selectedContentColor = colors.textPrimary,
+                    unselectedContentColor = colors.textSecondary
                 )
             }
 
@@ -263,7 +368,7 @@ fun ConfigScreen(
             SectionTitle("播放设置")
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = CardBg,
+                color = colors.cardBg,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -276,7 +381,7 @@ fun ConfigScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("随机播放", color = Color.White, fontSize = 15.sp)
+                        Text("随机播放", color = colors.textPrimary, fontSize = 15.sp)
                         Switch(
                             checked = randomMode,
                             onCheckedChange = { randomMode = it },
@@ -289,10 +394,10 @@ fun ConfigScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column {
-                            Text("显示图片", color = Color.White, fontSize = 15.sp)
+                            Text("显示图片", color = colors.textPrimary, fontSize = 15.sp)
                             Text(
                                 "将文件夹中的图片一并显示",
-                                color = Color.Gray,
+                                color = colors.textSecondary,
                                 fontSize = 11.sp
                             )
                         }
@@ -413,6 +518,31 @@ fun ConfigScreen(
                 }
             }
 
+            // 保存 / 载入配置
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { showSaveDialog = true },
+                    modifier = Modifier.weight(1f),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF4CAF50).copy(alpha = 0.6f))
+                ) {
+                    Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("保存配置", color = Color(0xFF4CAF50))
+                }
+                OutlinedButton(
+                    onClick = { showLoadDialog = true },
+                    modifier = Modifier.weight(1f),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Accent.copy(alpha = 0.6f))
+                ) {
+                    Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("载入配置", color = Accent)
+                }
+            }
+
             Spacer(Modifier.height(4.dp))
 
             // 退出应用
@@ -426,6 +556,96 @@ fun ConfigScreen(
                 Text("退出应用")
             }
         }
+    }
+    }
+
+    // 保存配置对话框
+    if (showSaveDialog) {
+        SaveConfigDialog(
+            onConfirm = { name ->
+                val cfg = NasConfig(
+                    host = host.trim(),
+                    port = port.toIntOrNull() ?: 445,
+                    share = share.trim(),
+                    path = path.trim(),
+                    username = username.trim(),
+                    password = password,
+                    domain = domain.trim(),
+                    randomMode = randomMode,
+                    sourceType = sourceType,
+                    localTreeUri = localTreeUri,
+                    localDisplayPath = localDisplayPath,
+                    showImages = showImages
+                )
+                SavedConfigsStore.save(context, name, cfg)
+                showSaveDialog = false
+            },
+            onDismiss = { showSaveDialog = false }
+        )
+    }
+
+    // 载入配置对话框
+    if (showLoadDialog) {
+        LoadConfigDialog(
+            onApply = { entry ->
+                val cfg = entry.config
+                host = cfg.host
+                port = cfg.port.toString()
+                share = cfg.share
+                path = cfg.path
+                username = cfg.username
+                password = cfg.password
+                domain = cfg.domain
+                randomMode = cfg.randomMode
+                sourceType = cfg.sourceType
+                localTreeUri = cfg.localTreeUri
+                localDisplayPath = cfg.localDisplayPath
+                showImages = cfg.showImages
+                testResult = null
+                displayedAutoError = null
+                showLoadDialog = false
+                // 直接开始播放
+                onSave(cfg)
+            },
+            onModify = { entry ->
+                editingEntry = entry
+                showLoadDialog = false
+            },
+            onDelete = { entry ->
+                SavedConfigsStore.delete(context, entry.id)
+            },
+            onDismiss = { showLoadDialog = false }
+        )
+    }
+
+    // 修改已保存的配置
+    editingEntry?.let { entry ->
+        val editCfg = entry.config
+        // 先把当前表单填充为该配置数据
+        LaunchedEffect(entry) {
+            host = editCfg.host
+            port = editCfg.port.toString()
+            share = editCfg.share
+            path = editCfg.path
+            username = editCfg.username
+            password = editCfg.password
+            domain = editCfg.domain
+            randomMode = editCfg.randomMode
+            sourceType = editCfg.sourceType
+            localTreeUri = editCfg.localTreeUri
+            localDisplayPath = editCfg.localDisplayPath
+            showImages = editCfg.showImages
+            testResult = null
+            displayedAutoError = null
+        }
+        EditSavedConfigDialog(
+            initial = entry,
+            onSave = { newName, newCfg ->
+                SavedConfigsStore.update(context, entry.id, newName, newCfg)
+                editingEntry = null
+            },
+            onDismiss = { editingEntry = null }
+        )
     }
 
     if (showBrowser) {
@@ -450,6 +670,7 @@ fun ConfigScreen(
 /** 分区小标题：左侧紫色竖条 + 文字 */
 @Composable
 private fun SectionTitle(text: String) {
+    val colors = LocalConfigColors.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -460,47 +681,54 @@ private fun SectionTitle(text: String) {
                 .height(14.dp)
                 .background(Accent, RoundedCornerShape(2.dp))
         )
-        Text(text, color = Color(0xFFB0B0B0), fontSize = 13.sp)
+        Text(text, color = colors.textSecondary, fontSize = 13.sp)
     }
 }
 
 /** 卡片容器：标题 + 表单内容 */
 @Composable
 private fun SectionCard(title: String, content: @Composable ColumnScope.() -> Unit) {
+    val colors = LocalConfigColors.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(CardBg, RoundedCornerShape(12.dp))
+            .background(colors.cardBg, RoundedCornerShape(12.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text(title, color = Color.Gray, fontSize = 13.sp)
+        Text(title, color = colors.textSecondary, fontSize = 13.sp)
         content()
     }
 }
 
 @Composable
-private fun switchColors() = SwitchDefaults.colors(
-    checkedThumbColor = Color.White,
-    checkedTrackColor = Accent,
-    uncheckedThumbColor = Color.Gray,
-    uncheckedTrackColor = Color(0xFF3A3A3C)
-)
+private fun switchColors(): SwitchColors {
+    val colors = LocalConfigColors.current
+    return SwitchDefaults.colors(
+        checkedThumbColor = colors.textPrimary,
+        checkedTrackColor = Accent,
+        uncheckedThumbColor = colors.uncheckedThumb,
+        uncheckedTrackColor = colors.uncheckedTrack
+    )
+}
 
 @Composable
-private fun darkFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedTextColor = Color.White,
-    unfocusedTextColor = Color.White,
-    focusedBorderColor = Accent,
-    unfocusedBorderColor = Color(0xFF444444),
-    focusedLabelColor = Accent,
-    unfocusedLabelColor = Color.Gray,
-    cursorColor = Accent,
-    focusedPlaceholderColor = Color(0xFF666666),
-    unfocusedPlaceholderColor = Color(0xFF666666),
-    focusedContainerColor = FieldBg,
-    unfocusedContainerColor = FieldBg
-)
+private fun darkFieldColors(): TextFieldColors {
+    val colors = LocalConfigColors.current
+    return OutlinedTextFieldDefaults.colors(
+        focusedTextColor = colors.textPrimary,
+        unfocusedTextColor = colors.textPrimary,
+        focusedBorderColor = Accent,
+        unfocusedBorderColor = colors.border,
+        focusedLabelColor = Accent,
+        unfocusedLabelColor = colors.textSecondary,
+        cursorColor = Accent,
+        focusedPlaceholderColor = colors.textHint,
+        unfocusedPlaceholderColor = colors.textHint,
+        focusedContainerColor = colors.fieldBg,
+        unfocusedContainerColor = colors.fieldBg
+    )
+}
 
 /**
  * 远程目录浏览对话框：逐级进入 NAS 共享里的子目录，选中后回填
@@ -520,6 +748,7 @@ fun DirBrowserDialog(
     var currentPath by remember { mutableStateOf(initialPath.trimStart('/')) }
     var dirs by remember { mutableStateOf<List<String>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    val colors = LocalConfigColors.current
 
     // 进入/返回目录时重新加载
     LaunchedEffect(currentPath) {
@@ -587,10 +816,10 @@ fun DirBrowserDialog(
                                 Icon(
                                     Icons.AutoMirrored.Filled.ArrowBack,
                                     contentDescription = null,
-                                    tint = Color.Gray,
+                                    tint = colors.textSecondary,
                                     modifier = Modifier.size(18.dp)
                                 )
-                                Text("返回上级", color = Color.Gray, fontSize = 14.sp)
+                                Text("返回上级", color = colors.textSecondary, fontSize = 14.sp)
                             }
                         }
                     }
@@ -598,7 +827,7 @@ fun DirBrowserDialog(
                         item {
                             Text(
                                 "此目录下没有子目录",
-                                color = Color.Gray,
+                                color = colors.textSecondary,
                                 fontSize = 13.sp,
                                 modifier = Modifier.padding(vertical = 12.dp)
                             )
@@ -619,7 +848,7 @@ fun DirBrowserDialog(
                                 tint = Color(0xFFFFB74D),
                                 modifier = Modifier.size(20.dp)
                             )
-                            Text(d, color = Color.White, fontSize = 14.sp, maxLines = 1)
+                            Text(d, color = colors.textPrimary, fontSize = 14.sp, maxLines = 1)
                         }
                     }
                 }
@@ -629,10 +858,272 @@ fun DirBrowserDialog(
             TextButton(onClick = { onConfirm(currentPath) }) { Text("选定此目录", color = Accent) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消", color = Color.Gray) }
+            TextButton(onClick = onDismiss) { Text("取消", color = colors.textSecondary) }
         },
-        containerColor = CardBg,
-        titleContentColor = Color.White,
-        textContentColor = Color.White
+        containerColor = colors.cardBg,
+        titleContentColor = colors.textPrimary,
+        textContentColor = colors.textPrimary
+    )
+}
+
+// ---------- 保存 / 载入配置 对话框 ----------
+
+/** 保存配置对话框：输入配置名称 */
+@Composable
+private fun SaveConfigDialog(
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalConfigColors.current
+    var name by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("保存配置", fontSize = 16.sp) },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("配置名称") },
+                placeholder = { Text("如：客厅NAS、书房本地") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                colors = darkFieldColors()
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { if (name.isNotBlank()) onConfirm(name.trim()) },
+                enabled = name.isNotBlank()
+            ) { Text("保存", color = Accent) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消", color = colors.textSecondary) }
+        },
+        containerColor = colors.cardBg,
+        titleContentColor = colors.textPrimary,
+        textContentColor = colors.textPrimary
+    )
+}
+
+/** 载入配置对话框：显示已保存的配置列表 */
+@Composable
+private fun LoadConfigDialog(
+    onApply: (SavedConfigEntry) -> Unit,
+    onModify: (SavedConfigEntry) -> Unit,
+    onDelete: (SavedConfigEntry) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalConfigColors.current
+    val context = LocalContext.current
+    var savedList by remember { mutableStateOf(SavedConfigsStore.loadAll(context)) }
+    // 删除确认状态
+    var deleteTarget by remember { mutableStateOf<SavedConfigEntry?>(null) }
+
+    if (deleteTarget != null) {
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("确认删除", fontSize = 16.sp) },
+            text = { Text("确定要删除配置「${deleteTarget!!.name}」吗？", fontSize = 14.sp) },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDelete(deleteTarget!!)
+                    savedList = SavedConfigsStore.loadAll(context)
+                    deleteTarget = null
+                }) { Text("删除", color = Color(0xFFEF5350)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) { Text("取消", color = colors.textSecondary) }
+            },
+            containerColor = colors.cardBg,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textPrimary
+        )
+        return
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("已保存的配置", fontSize = 16.sp) },
+        text = {
+            if (savedList.isEmpty()) {
+                Text("暂无保存的配置", color = colors.textSecondary, fontSize = 14.sp)
+            } else {
+                LazyColumn(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 400.dp)
+                ) {
+                    items(savedList.size) { i ->
+                        val entry = savedList[i]
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = colors.fieldBg,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp)
+                            ) {
+                                Text(
+                                    entry.name,
+                                    color = colors.textPrimary,
+                                    fontSize = 15.sp
+                                )
+                                Text(
+                                    entry.config.getDisplayName(),
+                                    color = colors.textSecondary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    TextButton(onClick = { onApply(entry); }) {
+                                        Text("应用", color = Accent, fontSize = 13.sp)
+                                    }
+                                    TextButton(onClick = { onModify(entry) }) {
+                                        Text("修改", color = Color(0xFFFFB74D), fontSize = 13.sp)
+                                    }
+                                    TextButton(onClick = { deleteTarget = entry }) {
+                                        Text("删除", color = Color(0xFFEF5350), fontSize = 13.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("关闭", color = colors.textSecondary) }
+        },
+        containerColor = colors.cardBg,
+        titleContentColor = colors.textPrimary,
+        textContentColor = colors.textPrimary
+    )
+}
+
+/** 修改已保存配置对话框：允许修改名称和配置参数 */
+@Composable
+private fun EditSavedConfigDialog(
+    initial: SavedConfigEntry,
+    onSave: (String, NasConfig) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalConfigColors.current
+    var editName by remember { mutableStateOf(initial.name) }
+    val editConfig = initial.config
+    var editHost by remember { mutableStateOf(editConfig.host) }
+    var editPort by remember { mutableStateOf(editConfig.port.toString()) }
+    var editShare by remember { mutableStateOf(editConfig.share) }
+    var editPath by remember { mutableStateOf(editConfig.path) }
+    var editUsername by remember { mutableStateOf(editConfig.username) }
+    var editPassword by remember { mutableStateOf(editConfig.password) }
+    var editDomain by remember { mutableStateOf(editConfig.domain) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("修改配置", fontSize = 16.sp) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 400.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = editName,
+                    onValueChange = { editName = it },
+                    label = { Text("配置名称") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    colors = darkFieldColors()
+                )
+                OutlinedTextField(
+                    value = editHost,
+                    onValueChange = { editHost = it },
+                    label = { Text("NAS IP 地址") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    colors = darkFieldColors()
+                )
+                OutlinedTextField(
+                    value = editPort,
+                    onValueChange = { editPort = it.filter { c -> c.isDigit() } },
+                    label = { Text("SMB 端口") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    colors = darkFieldColors()
+                )
+                OutlinedTextField(
+                    value = editShare,
+                    onValueChange = { editShare = it },
+                    label = { Text("共享名称") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    colors = darkFieldColors()
+                )
+                OutlinedTextField(
+                    value = editPath,
+                    onValueChange = { editPath = it },
+                    label = { Text("视频目录") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    colors = darkFieldColors()
+                )
+                OutlinedTextField(
+                    value = editUsername,
+                    onValueChange = { editUsername = it },
+                    label = { Text("用户名") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    colors = darkFieldColors()
+                )
+                OutlinedTextField(
+                    value = editPassword,
+                    onValueChange = { editPassword = it },
+                    label = { Text("密码") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    colors = darkFieldColors()
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    if (editName.isNotBlank()) {
+                        onSave(editName.trim(), NasConfig(
+                            host = editHost.trim(),
+                            port = editPort.toIntOrNull() ?: 445,
+                            share = editShare.trim(),
+                            path = editPath.trim(),
+                            username = editUsername.trim(),
+                            password = editPassword,
+                            domain = editDomain.trim(),
+                            randomMode = editConfig.randomMode,
+                            sourceType = editConfig.sourceType,
+                            localTreeUri = editConfig.localTreeUri,
+                            localDisplayPath = editConfig.localDisplayPath,
+                            showImages = editConfig.showImages
+                        ))
+                    }
+                },
+                enabled = editName.isNotBlank()
+            ) { Text("保存修改", color = Accent) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消", color = colors.textSecondary) }
+        },
+        containerColor = colors.cardBg,
+        titleContentColor = colors.textPrimary,
+        textContentColor = colors.textPrimary
     )
 }

@@ -23,13 +23,13 @@ if errorlevel 1 (
 )
 popd
 
-set "SRC_APK=%ROOT%app\build\outputs\apk\release\NASvideo.apk"
+set "SRC_APK=%ROOT%app\build\outputs\apk\release\π€œª.apk"
 if not exist "%SRC_APK%" (
     echo [ERROR] APK not found: %SRC_APK%
     exit /b 1
 )
 
-copy /Y "%SRC_APK%" "%ROOT%NASvideo.apk" >nul
+copy /Y "%SRC_APK%" "%ROOT%π€œª.apk" >nul
 echo.
-echo [DONE] APK copied to: %ROOT%NASvideo.apk
+echo [DONE] APK copied to: %ROOT%π€œª.apk
 endlocal

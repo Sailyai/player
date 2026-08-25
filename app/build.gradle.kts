@@ -55,10 +55,10 @@ android {
         }
     }
 
-    // 导出 APK 固定命名为 NASvideo.apk
+    // 导出 APK 固定命名为 观匣.apk
     applicationVariants.all {
         outputs.all {
-            (this as com.android.build.gradle.internal.api.BaseVariantOutputImpl).outputFileName = "NASvideo.apk"
+            (this as com.android.build.gradle.internal.api.BaseVariantOutputImpl).outputFileName = "观匣.apk"
         }
     }
 }

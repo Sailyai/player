@@ -7,6 +7,7 @@ import android.net.Uri
 import android.view.ViewGroup
 import java.io.InputStream
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -34,6 +35,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -42,9 +44,12 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -88,16 +93,9 @@ fun PlayerScreen(
     val isLocal = config.sourceType == "local"
     val playlist = remember { PlaylistManager(config, context) }
 
-    // 全屏横屏切换（configChanges 已声明，旋转不重建、状态保留）
+    // 全屏切换状态（实际方向判断在播放器分支内实时读取资源方向）
     var isFullscreen by remember { mutableStateOf(false) }
-    fun toggleFullscreen() {
-        isFullscreen = !isFullscreen
-        activity.requestedOrientation = if (isFullscreen) {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        } else {
-            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-        }
-    }
+    var isLandscape by remember { mutableStateOf(true) }
 
     // 沉浸式全屏：隐藏状态栏和导航栏（滑动可临时唤出），离开播放页时恢复
     DisposableEffect(Unit) {
@@ -233,6 +231,33 @@ fun PlayerScreen(
 
                 val scope = rememberCoroutineScope()
 
+                /** 全屏切换：实时读取当前资源方向（横屏→横屏，竖屏→保持竖屏不旋转） */
+                fun toggleFullscreen() {
+                    isFullscreen = !isFullscreen
+                    if (isFullscreen) {
+                        val cur = playlist.getForPage(pagerState.currentPage)
+                        val landscape = if (cur?.isImage == true) {
+                            isLandscape // 图片方向由加载回调更新
+                        } else {
+                            val v = player.videoSize
+                            if (v.width > 0 && v.height > 0) isVideoLandscape(v)
+                            else isLandscape
+                        }
+                        activity.requestedOrientation = if (landscape) {
+                            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                        } else {
+                            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT // 竖屏资源不旋转
+                        }
+                    } else {
+                        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    }
+                }
+
+                // 全屏播放时按系统返回键 → 退出全屏（而非退出应用）
+                BackHandler(enabled = isFullscreen) {
+                    toggleFullscreen()
+                }
+
                 /** 随机/顺序切换或列表循环时重建播放器列表，跟随最新顺序 */
                 fun rebuildPlayerPlaylist(targetPage: Int = pagerState.currentPage) {
                     val (p2m, m2p) = buildMediaMaps()
@@ -255,13 +280,24 @@ fun PlayerScreen(
 
                 var playerError by remember { mutableStateOf<String?>(null) }
                 var muted by remember { mutableStateOf(false) }
+                // 解除静音需二次确认
+                var showUnmuteConfirm by remember { mutableStateOf(false) }
                 var positionMs by remember { mutableStateOf(0L) }
                 var durationMs by remember { mutableStateOf(0L) }
                 // 点按提示图标：tapShowsPause = true 显示暂停图标，false 显示播放图标
                 var showTapIcon by remember { mutableStateOf(false) }
                 var tapShowsPause by remember { mutableStateOf(false) }
 
-                DisposableEffect(player) {
+                val lifecycleOwner = LocalLifecycleOwner.current
+                DisposableEffect(player, lifecycleOwner) {
+                    // 应用切到后台时自动暂停播放
+                    val lifecycleObserver = LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_STOP) {
+                            player.pause()
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+
                     val listener = object : Player.Listener {
                         override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                             playerError = buildString {
@@ -269,6 +305,13 @@ fun PlayerScreen(
                                 append(error.errorCodeName)
                                 error.message?.let { append("\n").append(it) }
                                 error.cause?.message?.let { append("\n原因: ").append(it) }
+                            }
+                        }
+
+                        // 视频宽高变化时更新横竖屏状态（供全屏方向判断，考虑旋转metadata）
+                        override fun onVideoSizeChanged(videoSize: VideoSize) {
+                            if (videoSize.width > 0 && videoSize.height > 0) {
+                                isLandscape = isVideoLandscape(videoSize)
                             }
                         }
 
@@ -284,6 +327,7 @@ fun PlayerScreen(
                     }
                     player.addListener(listener)
                     onDispose {
+                        lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
                         player.removeListener(listener)
                         player.release()
                     }
@@ -371,7 +415,8 @@ fun PlayerScreen(
                         client = playlist.client,
                         player = player,
                         isActive = pagerState.currentPage == page,
-                        onTap = { if (file?.isImage != true) togglePlayPause() }
+                        onTap = { if (file?.isImage != true) togglePlayPause() },
+                        onPortraitChange = { portrait -> isLandscape = !portrait }
                     )
                 }
 
@@ -467,8 +512,13 @@ fun PlayerScreen(
                         // 右侧：静音 / 设置 / 退出
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             IconButton(onClick = {
-                                muted = !muted
-                                player.volume = if (muted) 0f else 1f
+                                // 静音直接生效；解除静音需二次确认
+                                if (muted) {
+                                    showUnmuteConfirm = true
+                                } else {
+                                    muted = true
+                                    player.volume = 0f
+                                }
                             }) {
                                 Icon(
                                     if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
@@ -604,6 +654,28 @@ fun PlayerScreen(
                         }
                     }
                 }
+
+                // 解除静音二次确认
+                if (showUnmuteConfirm) {
+                    AlertDialog(
+                        onDismissRequest = { showUnmuteConfirm = false },
+                        title = { Text("解除静音", color = Color.White, fontSize = 16.sp) },
+                        text = { Text("确定要取消静音、恢复声音吗？", color = Color.White, fontSize = 14.sp) },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                muted = false
+                                player.volume = 1f
+                                showUnmuteConfirm = false
+                            }) { Text("确定", color = Accent) }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showUnmuteConfirm = false }) { Text("取消", color = Color.Gray) }
+                        },
+                        containerColor = Color(0xFF1C1C1E),
+                        titleContentColor = Color.White,
+                        textContentColor = Color.White
+                    )
+                }
             }
 
             else -> Column(
@@ -649,6 +721,17 @@ private fun formatTime(ms: Long): String {
 }
 
 /**
+ * 判断视频是否横屏。
+ * 竖拍视频常带 90°/270° 旋转 metadata（unappliedRotationDegrees），像素宽>高但显示为竖屏，需旋转后比较。
+ */
+private fun isVideoLandscape(size: VideoSize): Boolean {
+    val rotated = size.unappliedRotationDegrees == 90 || size.unappliedRotationDegrees == 270
+    val w = if (rotated) size.height else size.width
+    val h = if (rotated) size.width else size.height
+    return w >= h
+}
+
+/**
  * 单页渲染：视频用 AndroidView 复用 ExoPlayer，图片用 Image
  * 非当前页不渲染画面（避免闪烁）
  * 支持双指缩放 + 拖动查看 + 一键还原
@@ -660,7 +743,8 @@ fun VideoPage(
     client: SmbClient?,
     player: ExoPlayer,
     isActive: Boolean,
-    onTap: () -> Unit
+    onTap: () -> Unit,
+    onPortraitChange: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     var scale by remember { mutableStateOf(1f) }
@@ -682,6 +766,12 @@ fun VideoPage(
                 input?.use { BitmapFactory.decodeStream(it) }
             }.getOrNull()
         }
+    }
+
+    // 图片方向回调：加载完成后上报横竖屏（供全屏方向判断）
+    LaunchedEffect(bitmap) {
+        val bmp = bitmap
+        if (bmp != null) onPortraitChange(bmp.height > bmp.width)
     }
 
     // 手势：单击播放/暂停；双指缩放+平移（只在双指时消费事件，单指交给 VerticalPager 滑动）

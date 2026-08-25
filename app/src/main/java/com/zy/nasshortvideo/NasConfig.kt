@@ -2,6 +2,9 @@ package com.zy.nasshortvideo
 
 import android.content.Context
 import android.content.SharedPreferences
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
 
 /**
  * NAS 连接配置
@@ -23,6 +26,49 @@ data class NasConfig(
     val isComplete: Boolean
         get() = if (sourceType == "local") localTreeUri.isNotBlank()
         else host.isNotBlank() && share.isNotBlank()
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("host", host)
+        put("port", port)
+        put("share", share)
+        put("path", path)
+        put("username", username)
+        put("password", password)
+        put("domain", domain)
+        put("randomMode", randomMode)
+        put("sourceType", sourceType)
+        put("localTreeUri", localTreeUri)
+        put("localDisplayPath", localDisplayPath)
+        put("showImages", showImages)
+    }
+
+    fun getDisplayName(): String {
+        return if (sourceType == "local") {
+            if (localDisplayPath.isNotBlank()) "本地: $localDisplayPath"
+            else "本地文件夹"
+        } else {
+            val hostPart = if (host.isNotBlank()) host else "(未填写)"
+            val sharePart = if (share.isNotBlank()) share else ""
+            "SMB: $hostPart${if(sharePart.isNotBlank()) "/$sharePart" else ""}"
+        }
+    }
+
+    companion object {
+        fun fromJson(json: JSONObject): NasConfig = NasConfig(
+            host = json.optString("host", ""),
+            port = json.optInt("port", 445),
+            share = json.optString("share", ""),
+            path = json.optString("path", ""),
+            username = json.optString("username", "guest"),
+            password = json.optString("password", ""),
+            domain = json.optString("domain", ""),
+            randomMode = json.optBoolean("randomMode", false),
+            sourceType = json.optString("sourceType", "smb"),
+            localTreeUri = json.optString("localTreeUri", ""),
+            localDisplayPath = json.optString("localDisplayPath", ""),
+            showImages = json.optBoolean("showImages", false)
+        )
+    }
 }
 
 object ConfigStore {
@@ -73,6 +119,76 @@ object ConfigStore {
             .putString(K_TREE_URI, c.localTreeUri)
             .putString(K_LOCAL_PATH, c.localDisplayPath)
             .putBoolean(K_SHOW_IMAGES, c.showImages)
+            .apply()
+    }
+}
+
+// 已保存的配置条目（带ID和名称）
+data class SavedConfigEntry(
+    val id: String,
+    val name: String,
+    val config: NasConfig
+)
+
+object SavedConfigsStore {
+    private const val PREFS = "saved_smb_configs"
+    private const val K_LIST = "configs_list"
+
+    fun loadAll(context: Context): List<SavedConfigEntry> {
+        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val jsonStr = sp.getString(K_LIST, null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(jsonStr)
+            (0 until arr.length()).map { i ->
+                val obj = arr.getJSONObject(i)
+                SavedConfigEntry(
+                    id = obj.getString("id"),
+                    name = obj.getString("name"),
+                    config = NasConfig.fromJson(obj.getJSONObject("config"))
+                )
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun save(context: Context, name: String, config: NasConfig): SavedConfigEntry {
+        val list = loadAll(context).toMutableList()
+        val entry = SavedConfigEntry(id = UUID.randomUUID().toString(), name = name, config = config)
+        list.add(entry)
+        writeList(context, list)
+        return entry
+    }
+
+    fun update(context: Context, id: String, name: String, config: NasConfig): Boolean {
+        val list = loadAll(context).toMutableList()
+        val idx = list.indexOfFirst { it.id == id }
+        if (idx < 0) return false
+        list[idx] = SavedConfigEntry(id = id, name = name, config = config)
+        writeList(context, list)
+        return true
+    }
+
+    fun delete(context: Context, id: String): Boolean {
+        val list = loadAll(context).toMutableList()
+        val removed = list.removeAll { it.id == id }
+        if (removed) writeList(context, list)
+        return removed
+    }
+
+    private fun writeList(context: Context, list: List<SavedConfigEntry>) {
+        val arr = JSONArray()
+        for (entry in list) {
+            val obj = JSONObject().apply {
+                put("id", entry.id)
+                put("name", entry.name)
+                put("config", entry.config.toJson())
+            }
+            arr.put(obj)
+        }
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(K_LIST, arr.toString())
             .apply()
     }
 }
