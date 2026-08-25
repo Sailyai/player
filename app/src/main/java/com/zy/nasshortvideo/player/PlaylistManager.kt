@@ -60,7 +60,8 @@ class PlaylistManager(
                 NasFile(
                     name = it.name ?: "未命名",
                     path = it.uri.toString(),
-                    size = it.length(),
+                    // 不逐文件查询大小（界面未用到），避免本地大目录逐个 SAF query 卡顿
+                    size = 0L,
                     isImage = SmbClient.isImageFile(it.name ?: "")
                 )
             }

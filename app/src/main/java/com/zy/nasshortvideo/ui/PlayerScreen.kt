@@ -45,6 +45,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -166,8 +167,31 @@ fun PlayerScreen(
                     initialPageOffsetFraction = 0f
                 ) { playlist.size }
 
-                // 单播放器实例：翻页换 MediaItem
+                // 页 → 播放器媒体索引 映射（图片页不进播放器时间线，只放视频）
+                var pageToMediaIndex by remember { mutableStateOf<Map<Int, Int>>(emptyMap()) }
+                var mediaIndexToPage by remember { mutableStateOf<Map<Int, Int>>(emptyMap()) }
+
+                /** 根据当前播放列表顺序重建 页→媒体索引 映射 */
+                fun buildMediaMaps(): Pair<Map<Int, Int>, Map<Int, Int>> {
+                    val p2m = HashMap<Int, Int>()
+                    val m2p = HashMap<Int, Int>()
+                    var mi = 0
+                    for (page in 0 until playlist.size) {
+                        val f = playlist.getForPage(page) ?: continue
+                        if (f.isImage) continue
+                        p2m[page] = mi
+                        m2p[mi] = page
+                        mi++
+                    }
+                    return p2m to m2p
+                }
+
+                // 单播放器实例 + 整表预置：一次 prepare，翻页用 seekTo 秒切（相邻项 ExoPlayer 自动预加载）
                 val player = remember {
+                    val (p2m, m2p) = buildMediaMaps()
+                    pageToMediaIndex = p2m
+                    mediaIndexToPage = m2p
+
                     val factory = if (isLocal) {
                         androidx.media3.exoplayer.source.DefaultMediaSourceFactory(context)
                     } else {
@@ -175,13 +199,58 @@ fun PlayerScreen(
                             SmbDataSource.Factory { playlist.client!! }
                         )
                     }
+                    // 更大缓存窗口：SMB 慢网下减少 rebuffer，播放更顺滑
+                    val loadControl = DefaultLoadControl.Builder()
+                        .setBufferDurationsMs(
+                            DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
+                            90_000,
+                            DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
+                            DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
+                        )
+                        .build()
+                    val items = ArrayList<MediaItem>()
+                    for (page in 0 until playlist.size) {
+                        val f = playlist.getForPage(page) ?: continue
+                        if (f.isImage) continue
+                        val uri = if (isLocal) android.net.Uri.parse(f.path)
+                                  else android.net.Uri.parse("nassmb://share/${f.path}")
+                        items.add(MediaItem.fromUri(uri))
+                    }
                     ExoPlayer.Builder(context)
                         .setMediaSourceFactory(factory)
+                        .setLoadControl(loadControl)
                         .build()
                         .apply {
                             repeatMode = Player.REPEAT_MODE_OFF
                             playWhenReady = true
+                            if (items.isNotEmpty()) {
+                                setMediaItems(items, p2m[0] ?: 0, 0L)
+                                prepare()
+                                if (playlist.getForPage(0)?.isImage != true) play()
+                            }
                         }
+                }
+
+                val scope = rememberCoroutineScope()
+
+                /** 随机/顺序切换或列表循环时重建播放器列表，跟随最新顺序 */
+                fun rebuildPlayerPlaylist(targetPage: Int = pagerState.currentPage) {
+                    val (p2m, m2p) = buildMediaMaps()
+                    pageToMediaIndex = p2m
+                    mediaIndexToPage = m2p
+                    val items = ArrayList<MediaItem>()
+                    for (page in 0 until playlist.size) {
+                        val f = playlist.getForPage(page) ?: continue
+                        if (f.isImage) continue
+                        val uri = if (isLocal) android.net.Uri.parse(f.path)
+                                  else android.net.Uri.parse("nassmb://share/${f.path}")
+                        items.add(MediaItem.fromUri(uri))
+                    }
+                    if (items.isEmpty()) return
+                    val isImagePage = playlist.getForPage(pagerState.currentPage)?.isImage == true
+                    player.setMediaItems(items, p2m[targetPage] ?: 0, 0L)
+                    player.prepare()
+                    if (isImagePage) player.pause() else player.play()
                 }
 
                 var playerError by remember { mutableStateOf<String?>(null) }
@@ -200,6 +269,16 @@ fun PlayerScreen(
                                 append(error.errorCodeName)
                                 error.message?.let { append("\n").append(it) }
                                 error.cause?.message?.let { append("\n原因: ").append(it) }
+                            }
+                        }
+
+                        // 视频自然播完自动切换时同步翻页（手动翻页走 seekTo，reason 非 AUTO 不处理）
+                        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                                val page = mediaIndexToPage[player.currentMediaItemIndex]
+                                if (page != null && page != pagerState.currentPage && !pagerState.isScrollInProgress) {
+                                    scope.launch { pagerState.scrollToPage(page) }
+                                }
                             }
                         }
                     }
@@ -237,20 +316,17 @@ fun PlayerScreen(
                             if (f.isImage) {
                                 player.pause()
                             } else {
-                                val uri = if (isLocal) {
-                                    android.net.Uri.parse(f.path)
-                                } else {
-                                    android.net.Uri.parse("nassmb://share/${f.path}")
+                                val mi = pageToMediaIndex[page]
+                                if (mi != null && player.currentMediaItemIndex != mi) {
+                                    // 时间线已预置，seekTo 秒切，避免每次重新 prepare 的黑屏加载
+                                    player.seekTo(mi, 0L)
                                 }
-                                player.setMediaItem(MediaItem.fromUri(uri))
-                                player.prepare()
                                 player.play()
                             }
                         }
                 }
 
                 // 播完自动下一个
-                val scope = rememberCoroutineScope()
                 LaunchedEffect(player) {
                     while (true) {
                         delay(500)
@@ -261,9 +337,10 @@ fun PlayerScreen(
                                     pagerState.animateScrollToPage(pagerState.currentPage + 1)
                                 }
                             } else {
-                                // 循环：回到 0（随机模式下重新洗牌）
+                                // 循环：回到 0（随机模式下重新洗牌并重建播放器列表）
                                 if (randomMode) {
                                     playlist.setRandomMode(true)
+                                    rebuildPlayerPlaylist(0)
                                 }
                                 scope.launch {
                                     pagerState.animateScrollToPage(0)
@@ -489,6 +566,8 @@ fun PlayerScreen(
                                 onClick = {
                                     randomMode = !randomMode
                                     playlist.setRandomMode(randomMode)
+                                    // 重建播放器列表，跟随新的随机顺序
+                                    rebuildPlayerPlaylist()
                                 },
                                 label = {
                                     Text(

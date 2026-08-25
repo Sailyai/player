@@ -11,6 +11,7 @@ import com.hierynomus.smbj.auth.AuthenticationContext
 import com.hierynomus.smbj.share.DiskShare
 import com.hierynomus.smbj.share.File
 import com.zy.nasshortvideo.NasConfig
+import java.io.BufferedInputStream
 import java.io.InputStream
 import java.util.EnumSet
 import java.util.concurrent.TimeUnit
@@ -102,22 +103,23 @@ class SmbClient(private val config: NasConfig) {
         throw RuntimeException("SMB 错误 ${e.statusCode}: ${e.message}", e)
     }
 
-    /** 获取文件大小 */
-    fun fileSize(path: String): Long {
-        val f = open(path)
-        try {
-            return f.fileInformation.standardInformation.endOfFile
-        } finally {
-            f.close()
-        }
-    }
-
     /**
      * 打开 SMB 输入流，从 offset 处开始读（供 ExoPlayer seek，零开销定位）
+     * 内置大缓冲，减少底层 SMB 小读请求
      */
     fun openStream(path: String, offset: Long = 0L): InputStream {
         val f = open(path)
-        return SmbInputStream(f, offset)
+        return BufferedInputStream(SmbInputStream(f, offset), 256 * 1024)
+    }
+
+    /**
+     * 打开流并一次返回文件大小（单次 SMB 打开，避免 fileSize + openStream 两次握手，
+     * 显著降低播放起播 / seek 延迟）
+     */
+    fun openStreamWithSize(path: String, offset: Long = 0L): Pair<InputStream, Long> {
+        val f = open(path)
+        val size = runCatching { f.fileInformation.standardInformation.endOfFile }.getOrDefault(-1L)
+        return BufferedInputStream(SmbInputStream(f, offset), 256 * 1024) to size
     }
 
     fun testConnection(): String {

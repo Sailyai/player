@@ -36,15 +36,13 @@ class SmbDataSource(
         val path = extractPath(dataSpec.uri)
         val client = clientProvider()
 
-        var size = C.LENGTH_UNSET.toLong()
-        runCatching { size = client.fileSize(path) }
-
-        // SMB 支持按偏移随机读，seek 时直接从 dataSpec.position 打开
+        // SMB 支持按偏移随机读，seek 时直接从 dataSpec.position 打开（单次打开同时取大小）
         val skipBytes = dataSpec.position
-        stream = client.openStream(path, skipBytes)
+        val (stream, size) = client.openStreamWithSize(path, skipBytes)
+        this.stream = stream
         remaining = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
             dataSpec.length
-        } else if (size != C.LENGTH_UNSET.toLong()) {
+        } else if (size > 0) {
             size - skipBytes
         } else {
             C.LENGTH_UNSET.toLong()
