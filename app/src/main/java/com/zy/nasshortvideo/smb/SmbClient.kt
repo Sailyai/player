@@ -8,6 +8,7 @@ import com.hierynomus.mssmb2.SMBApiException
 import com.hierynomus.smbj.SMBClient
 import com.hierynomus.smbj.SmbConfig
 import com.hierynomus.smbj.auth.AuthenticationContext
+import com.hierynomus.smbj.connection.Connection
 import com.hierynomus.smbj.share.DiskShare
 import com.hierynomus.smbj.share.File
 import com.zy.nasshortvideo.NasConfig
@@ -26,18 +27,25 @@ class SmbClient(private val config: NasConfig) {
 
     private val client: SMBClient = SMBClient(
         SmbConfig.builder()
-            .withSoTimeout(60, TimeUnit.SECONDS)
-            .withReadTimeout(120, TimeUnit.SECONDS)
-            .withWriteTimeout(120, TimeUnit.SECONDS)
+            .withSoTimeout(180, TimeUnit.SECONDS)
+            .withReadTimeout(300, TimeUnit.SECONDS)
+            .withWriteTimeout(300, TimeUnit.SECONDS)
             .build()
     )
 
     private var share: DiskShare? = null
+    private var connection: Connection? = null
 
     @Synchronized
     private fun connect(): DiskShare {
-        share?.let { return it }
+        share?.let { existing ->
+            if (isConnectionAlive()) return existing
+            // 连接已断开（如切后台/空闲被服务端关闭），清理后重新建立连接
+            runCatching { existing.close() }
+            share = null
+        }
         val conn = client.connect(config.host, config.port)
+        connection = conn
         val auth = if (config.username.isBlank() || config.username == "guest") {
             AuthenticationContext.guest()
         } else {
@@ -53,38 +61,81 @@ class SmbClient(private val config: NasConfig) {
         return diskShare
     }
 
+    /** 底层 SMB 连接是否仍然有效（断开会自动重连） */
+    private fun isConnectionAlive(): Boolean = try {
+        connection?.isConnected() == true
+    } catch (e: Exception) {
+        false
+    }
+
     /** 打开共享内的文件（正确的 smbj 参数顺序） */
     private fun open(path: String): File {
         val s = connect()
-        return s.openFile(
-            normalize(path),
-            EnumSet.of(AccessMask.GENERIC_READ),
-            EnumSet.of(FileAttributes.FILE_ATTRIBUTE_NORMAL),
-            SMB2ShareAccess.ALL,
-            SMB2CreateDisposition.FILE_OPEN,
-            null
-        )
+        return try {
+            s.openFile(
+                normalize(path),
+                EnumSet.of(AccessMask.GENERIC_READ),
+                EnumSet.of(FileAttributes.FILE_ATTRIBUTE_NORMAL),
+                SMB2ShareAccess.ALL,
+                SMB2CreateDisposition.FILE_OPEN,
+                null
+            )
+        } catch (e: Exception) {
+            // 连接可能已失效，清理缓存以便下次重试时重新连接
+            resetConnection()
+            throw e
+        }
     }
 
-    /** 列出指定目录下的媒体文件（视频 + 可选图片，只列当前目录，不递归） */
-    fun listMediaFiles(includeImages: Boolean): List<NasFile> = try {
+    /** 清理失效连接缓存（下次操作会自动重连） */
+    @Synchronized
+    private fun resetConnection() {
+        runCatching { share?.close() }
+        share = null
+        connection = null
+    }
+
+    /**
+     * 列出媒体文件（视频 + 可选图片）。
+     * recursive=true 时递归包含所有子目录中的文件
+     */
+    fun listMediaFiles(includeImages: Boolean, recursive: Boolean = false): List<NasFile> = try {
         val s = connect()
         val dir = config.path.trimStart('/').replace('\\', '/')
-        val list = s.list(dir).filter { info ->
-            !info.fileName.startsWith(".") &&
-                    (info.fileAttributes and FILE_ATTR_DIRECTORY) == 0L &&
-                    (isVideoFile(info.fileName) || (includeImages && isImageFile(info.fileName)))
-        }.map { info ->
-            NasFile(
-                name = info.fileName,
-                path = if (dir.isBlank()) info.fileName else "$dir/${info.fileName}",
-                size = info.endOfFile,
-                isImage = isImageFile(info.fileName)
-            )
-        }
-        list.sortedBy { it.name.lowercase() }
+        val result = ArrayList<NasFile>()
+        collectMediaFiles(s, dir, includeImages, recursive, result)
+        result.sortedBy { it.name.lowercase() }
     } catch (e: SMBApiException) {
+        resetConnection()
         throw RuntimeException("SMB 错误 ${e.statusCode}: ${e.message}", e)
+    }
+
+    /** 递归收集目录下的媒体文件 */
+    private fun collectMediaFiles(
+        s: DiskShare,
+        dir: String,
+        includeImages: Boolean,
+        recursive: Boolean,
+        out: MutableList<NasFile>
+    ) {
+        val list = s.list(normalize(dir))
+        for (info in list) {
+            if (info.fileName.startsWith(".")) continue
+            val isDir = (info.fileAttributes and FILE_ATTR_DIRECTORY) != 0L
+            val path = if (dir.isBlank()) info.fileName else "$dir/${info.fileName}"
+            if (isDir) {
+                if (recursive) collectMediaFiles(s, path, includeImages, recursive, out)
+            } else if (isVideoFile(info.fileName) || (includeImages && isImageFile(info.fileName))) {
+                out.add(
+                    NasFile(
+                        name = info.fileName,
+                        path = path,
+                        size = info.endOfFile,
+                        isImage = isImageFile(info.fileName)
+                    )
+                )
+            }
+        }
     }
 
     /** 只列视频（兼容旧调用） */
@@ -100,6 +151,7 @@ class SmbClient(private val config: NasConfig) {
         }.map { it.fileName }
             .sortedBy { it.lowercase() }
     } catch (e: SMBApiException) {
+        resetConnection()
         throw RuntimeException("SMB 错误 ${e.statusCode}: ${e.message}", e)
     }
 

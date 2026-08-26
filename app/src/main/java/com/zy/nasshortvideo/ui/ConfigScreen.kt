@@ -121,6 +121,7 @@ fun ConfigScreen(
     var domain by remember { mutableStateOf(initial.domain) }
     var randomMode by remember { mutableStateOf(initial.randomMode) }
     var showImages by remember { mutableStateOf(initial.showImages) }
+    var recursive by remember { mutableStateOf(initial.recursive) }
     var localTreeUri by remember { mutableStateOf(initial.localTreeUri) }
     var localDisplayPath by remember { mutableStateOf(initial.localDisplayPath) }
     var testing by remember { mutableStateOf(false) }
@@ -407,6 +408,25 @@ fun ConfigScreen(
                             colors = switchColors()
                         )
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("包含子文件夹", color = colors.textPrimary, fontSize = 15.sp)
+                            Text(
+                                "把子文件夹中的视频/图片也加入播放列表",
+                                color = colors.textSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Switch(
+                            checked = recursive,
+                            onCheckedChange = { recursive = it },
+                            colors = switchColors()
+                        )
+                    }
                 }
             }
 
@@ -506,7 +526,8 @@ fun ConfigScreen(
                                 sourceType = sourceType,
                                 localTreeUri = localTreeUri,
                                 localDisplayPath = localDisplayPath,
-                                showImages = showImages
+                                showImages = showImages,
+                                recursive = recursive
                             )
                         )
                     },
@@ -575,7 +596,8 @@ fun ConfigScreen(
                     sourceType = sourceType,
                     localTreeUri = localTreeUri,
                     localDisplayPath = localDisplayPath,
-                    showImages = showImages
+                    showImages = showImages,
+                    recursive = recursive
                 )
                 SavedConfigsStore.save(context, name, cfg)
                 showSaveDialog = false
@@ -601,6 +623,7 @@ fun ConfigScreen(
                 localTreeUri = cfg.localTreeUri
                 localDisplayPath = cfg.localDisplayPath
                 showImages = cfg.showImages
+                recursive = cfg.recursive
                 testResult = null
                 displayedAutoError = null
                 showLoadDialog = false
@@ -635,6 +658,7 @@ fun ConfigScreen(
             localTreeUri = editCfg.localTreeUri
             localDisplayPath = editCfg.localDisplayPath
             showImages = editCfg.showImages
+            recursive = editCfg.recursive
             testResult = null
             displayedAutoError = null
         }
@@ -1112,7 +1136,8 @@ private fun EditSavedConfigDialog(
                             sourceType = editConfig.sourceType,
                             localTreeUri = editConfig.localTreeUri,
                             localDisplayPath = editConfig.localDisplayPath,
-                            showImages = editConfig.showImages
+                            showImages = editConfig.showImages,
+                            recursive = editConfig.recursive
                         ))
                     }
                 },

@@ -21,7 +21,8 @@ data class NasConfig(
     val sourceType: String = "smb", // "smb"=SMB远程 "local"=本机文件夹
     val localTreeUri: String = "",  // 本机文件夹的 SAF tree Uri
     val localDisplayPath: String = "", // 本机文件夹显示名
-    val showImages: Boolean = false // 是否显示图片
+    val showImages: Boolean = false, // 是否显示图片
+    val recursive: Boolean = false  // true=包含子文件夹中的文件
 ) {
     val isComplete: Boolean
         get() = if (sourceType == "local") localTreeUri.isNotBlank()
@@ -40,6 +41,7 @@ data class NasConfig(
         put("localTreeUri", localTreeUri)
         put("localDisplayPath", localDisplayPath)
         put("showImages", showImages)
+        put("recursive", recursive)
     }
 
     fun getDisplayName(): String {
@@ -66,7 +68,8 @@ data class NasConfig(
             sourceType = json.optString("sourceType", "smb"),
             localTreeUri = json.optString("localTreeUri", ""),
             localDisplayPath = json.optString("localDisplayPath", ""),
-            showImages = json.optBoolean("showImages", false)
+            showImages = json.optBoolean("showImages", false),
+            recursive = json.optBoolean("recursive", false)
         )
     }
 }
@@ -85,6 +88,7 @@ object ConfigStore {
     private const val K_TREE_URI = "localTreeUri"
     private const val K_LOCAL_PATH = "localDisplayPath"
     private const val K_SHOW_IMAGES = "showImages"
+    private const val K_RECURSIVE = "recursive"
 
     fun load(context: Context): NasConfig {
         val sp: SharedPreferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -100,7 +104,8 @@ object ConfigStore {
             sourceType = sp.getString(K_SOURCE, "smb") ?: "smb",
             localTreeUri = sp.getString(K_TREE_URI, "") ?: "",
             localDisplayPath = sp.getString(K_LOCAL_PATH, "") ?: "",
-            showImages = sp.getBoolean(K_SHOW_IMAGES, false)
+            showImages = sp.getBoolean(K_SHOW_IMAGES, false),
+            recursive = sp.getBoolean(K_RECURSIVE, false)
         )
     }
 
@@ -119,6 +124,7 @@ object ConfigStore {
             .putString(K_TREE_URI, c.localTreeUri)
             .putString(K_LOCAL_PATH, c.localDisplayPath)
             .putBoolean(K_SHOW_IMAGES, c.showImages)
+            .putBoolean(K_RECURSIVE, c.recursive)
             .apply()
     }
 }

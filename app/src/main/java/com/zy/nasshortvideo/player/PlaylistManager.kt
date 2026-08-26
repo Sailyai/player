@@ -38,7 +38,8 @@ class PlaylistManager(
     val current: NasFile? get() = playList.getOrNull(currentIndex)
 
     suspend fun load(): Result<Int> = runCatching {
-        val files = if (isLocal) loadLocalFiles() else client!!.listMediaFiles(config.showImages)
+        val files = if (isLocal) loadLocalFiles()
+                   else client!!.listMediaFiles(config.showImages, config.recursive)
         if (files.isEmpty()) throw RuntimeException("文件夹里没有可播放的媒体文件")
         originalList = files
         playList = if (config.randomMode) files.shuffled() else files
@@ -46,26 +47,38 @@ class PlaylistManager(
         playList.size
     }
 
-    /** 本机文件夹：遍历所选目录下的视频/图片文件 */
+    /** 本机文件夹：遍历所选目录（可递归子目录）下的视频/图片文件 */
     private fun loadLocalFiles(): List<NasFile> {
         val ctx = context ?: throw RuntimeException("本地模式缺少上下文")
         val uri = Uri.parse(config.localTreeUri)
         val root = DocumentFile.fromTreeUri(ctx, uri)
             ?: throw RuntimeException("无法访问所选文件夹，请返回设置重新选择")
-        return root.listFiles()
-            .filter { it.isFile &&
-                (SmbClient.isVideoFile(it.name ?: "") ||
-                 (config.showImages && SmbClient.isImageFile(it.name ?: ""))) }
-            .map {
-                NasFile(
-                    name = it.name ?: "未命名",
-                    path = it.uri.toString(),
-                    // 不逐文件查询大小（界面未用到），避免本地大目录逐个 SAF query 卡顿
-                    size = 0L,
-                    isImage = SmbClient.isImageFile(it.name ?: "")
+        val result = ArrayList<NasFile>()
+        collectLocalFiles(root, result)
+        return result.sortedBy { it.name.lowercase() }
+    }
+
+    /** 递归收集本地目录下的媒体文件 */
+    private fun collectLocalFiles(dir: DocumentFile, out: MutableList<NasFile>) {
+        for (f in dir.listFiles()) {
+            if (f.isDirectory) {
+                if (config.recursive) collectLocalFiles(f, out)
+                continue
+            }
+            val name = f.name ?: "未命名"
+            if (SmbClient.isVideoFile(name) ||
+                (config.showImages && SmbClient.isImageFile(name))) {
+                out.add(
+                    NasFile(
+                        name = name,
+                        path = f.uri.toString(),
+                        // 不逐文件查询大小（界面未用到），避免本地大目录逐个 SAF query 卡顿
+                        size = 0L,
+                        isImage = SmbClient.isImageFile(name)
+                    )
                 )
             }
-            .sortedBy { it.name.lowercase() }
+        }
     }
 
     /** 切换随机/顺序模式（重新洗牌） */
