@@ -4,6 +4,7 @@ import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.view.LayoutInflater
 import android.view.ViewGroup
 import java.io.InputStream
 import androidx.activity.ComponentActivity
@@ -22,6 +23,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material3.*
@@ -34,10 +36,12 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -52,14 +56,15 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.zy.nasshortvideo.NasConfig
+import com.zy.nasshortvideo.R
 import com.zy.nasshortvideo.player.PlaylistManager
 import com.zy.nasshortvideo.player.SmbDataSource
 import com.zy.nasshortvideo.smb.NasFile
 import com.zy.nasshortvideo.smb.SmbClient
 import kotlin.math.abs
+import kotlin.math.min
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -732,6 +737,28 @@ private fun isVideoLandscape(size: VideoSize): Boolean {
 }
 
 /**
+ * 计算旋转 90°/270° 后保持内容完整等比显示的缩放修正系数（否则画面会被压扁/裁切）。
+ * 内容先以 ContentScale.Fit 适配到容器，旋转后宽高互换，需按新方向重新适配。
+ */
+private fun rotationScaleCorrection(
+    contentW: Int,
+    contentH: Int,
+    viewW: Int,
+    viewH: Int,
+    rotation: Float
+): Float {
+    if (contentW <= 0 || contentH <= 0 || viewW <= 0 || viewH <= 0) return 1f
+    if (rotation != 90f && rotation != 270f) return 1f
+    val w = viewW.toFloat()
+    val h = viewH.toFloat()
+    val cw = contentW.toFloat()
+    val ch = contentH.toFloat()
+    val s0 = min(w / cw, h / ch)                       // 未旋转时的 fit 缩放
+    val corr = min(w / ch, h / cw) / s0                // 旋转后完整显示需要的缩放系数
+    return if (corr.isFinite() && corr > 0f) corr else 1f
+}
+
+/**
  * 单页渲染：视频用 AndroidView 复用 ExoPlayer，图片用 Image
  * 非当前页不渲染画面（避免闪烁）
  * 支持双指缩放 + 拖动查看 + 一键还原
@@ -750,10 +777,32 @@ fun VideoPage(
     var scale by remember { mutableStateOf(1f) }
     var offsetX by remember { mutableStateOf(0f) }
     var offsetY by remember { mutableStateOf(0f) }
+    var rotation by remember { mutableStateOf(0f) }
+    // 显示容器尺寸（用于旋转后重新等比适配）
+    var containerSize by remember { mutableStateOf(IntSize(0, 0)) }
     val isImage = file?.isImage == true
-
     // 图片位图（后台加载）
     var bitmap by remember(file?.path) { mutableStateOf<Bitmap?>(null) }
+
+    // 内容原始宽高：图片用位图尺寸，视频用显示方向尺寸（考虑 metadata 旋转）
+    val contentW: Int
+    val contentH: Int
+    if (isImage) {
+        val bmp = bitmap
+        contentW = bmp?.width ?: 0
+        contentH = bmp?.height ?: 0
+    } else {
+        val vs = player.videoSize
+        val rotatedMeta = vs.unappliedRotationDegrees == 90 || vs.unappliedRotationDegrees == 270
+        contentW = if (rotatedMeta) vs.height else vs.width
+        contentH = if (rotatedMeta) vs.width else vs.height
+    }
+    // 旋转 90/270 时按新方向重新等比缩放，避免画面被压扁
+    val rotateCorr = rotationScaleCorrection(
+        contentW, contentH, containerSize.width, containerSize.height, rotation
+    )
+
+    // 图片位图（后台加载）
     LaunchedEffect(file?.path) {
         if (!isImage) return@LaunchedEffect
         bitmap = withContext(Dispatchers.IO) {
@@ -805,6 +854,7 @@ fun VideoPage(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .onSizeChanged { containerSize = it }
             .then(gestureModifier)
     ) {
         if (isImage) {
@@ -817,8 +867,9 @@ fun VideoPage(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
+                            rotationZ = rotation
+                            scaleX = scale * rotateCorr
+                            scaleY = scale * rotateCorr
                             translationX = offsetX
                             translationY = offsetY
                         }
@@ -832,15 +883,9 @@ fun VideoPage(
         } else {
             AndroidView(
                 factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        useController = false
-                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
-                        )
-                        setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
-                    }
+                    // 从 XML 布局 inflate，使 PlayerView 使用 TextureView（SurfaceView 无法被旋转/缩放变换）
+                    LayoutInflater.from(ctx)
+                        .inflate(R.layout.player_view, null) as PlayerView
                 },
                 update = { view ->
                     if (isActive) {
@@ -853,41 +898,68 @@ fun VideoPage(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
+                        rotationZ = rotation
+                        scaleX = scale * rotateCorr
+                        scaleY = scale * rotateCorr
                         translationX = offsetX
                         translationY = offsetY
                     }
             )
         }
 
-        // 放大后的一键还原按钮
-        if (scale > 1.001f || abs(offsetX) > 1f || abs(offsetY) > 1f) {
+        // 底部控制：旋转 / 还原（还原在有缩放、平移或旋转时显示）
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = Color(0x99000000),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 16.dp)
+                color = Color(0x99000000)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier
-                        .clickableNoRipple {
-                            scale = 1f
-                            offsetX = 0f
-                            offsetY = 0f
-                        }
+                        .clickableNoRipple { rotation = (rotation + 90f) % 360f }
                         .padding(horizontal = 16.dp, vertical = 8.dp)
                 ) {
                     Icon(
-                        Icons.Filled.Refresh,
+                        Icons.AutoMirrored.Filled.RotateRight,
                         contentDescription = null,
                         tint = Color.White,
                         modifier = Modifier.size(16.dp)
                     )
-                    Text("还原", color = Color.White, fontSize = 13.sp)
+                    Text("旋转", color = Color.White, fontSize = 13.sp)
+                }
+            }
+            if (scale > 1.001f || abs(offsetX) > 1f || abs(offsetY) > 1f || rotation % 360f != 0f) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color(0x99000000)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .clickableNoRipple {
+                                scale = 1f
+                                offsetX = 0f
+                                offsetY = 0f
+                                rotation = 0f
+                            }
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.Refresh,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text("还原", color = Color.White, fontSize = 13.sp)
+                    }
                 }
             }
         }

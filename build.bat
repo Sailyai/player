@@ -1,4 +1,5 @@
 @echo off
+chcp 65001 >nul
 setlocal
 rem ============================================================
 rem  Build script: assemble release APK and copy it to root
@@ -23,13 +24,13 @@ if errorlevel 1 (
 )
 popd
 
-set "SRC_APK=%ROOT%app\build\outputs\apk\release\¹ÛÏ».apk"
+set "SRC_APK=%ROOT%app\build\outputs\apk\release\è§‚åŒ£.apk"
 if not exist "%SRC_APK%" (
     echo [ERROR] APK not found: %SRC_APK%
     exit /b 1
 )
 
-copy /Y "%SRC_APK%" "%ROOT%¹ÛÏ».apk" >nul
+copy /Y "%SRC_APK%" "%ROOT%è§‚åŒ£.apk" >nul
 echo.
-echo [DONE] APK copied to: %ROOT%¹ÛÏ».apk
+echo [DONE] APK copied to: %ROOT%è§‚åŒ£.apk
 endlocal

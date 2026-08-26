@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  PlayerView 使用 TextureView 而非默认的 SurfaceView：
+  SurfaceView 无法被 View/Compose 的 rotation/scale 变换真正旋转，只会被重新适配导致画面拉伸，
+  因此视频旋转、缩放需要 TextureView。
+-->
+<androidx.media3.ui.PlayerView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/player_view"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    app:surface_type="texture_view"
+    app:use_controller="false"
+    app:resize_mode="fit"
+    app:show_buffering="when_playing" />

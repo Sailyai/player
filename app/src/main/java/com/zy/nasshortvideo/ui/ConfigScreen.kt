@@ -151,11 +151,25 @@ fun ConfigScreen(
         }
     }
 
-    /** 统计本机文件夹里的视频数量 */
-    fun countLocalVideos(): Int {
+    /** 统计本机文件夹里的视频/图片数量（根据"包含子文件夹"开关决定是否递归） */
+    fun countLocalMedia(): Pair<Int, Int> {
         val uri = Uri.parse(localTreeUri)
-        val root = DocumentFile.fromTreeUri(context, uri) ?: return 0
-        return root.listFiles().count { it.isFile && SmbClient.isVideoFile(it.name ?: "") }
+        val root = DocumentFile.fromTreeUri(context, uri) ?: return 0 to 0
+        var videos = 0
+        var images = 0
+        fun collect(dir: DocumentFile) {
+            for (f in dir.listFiles()) {
+                if (f.isDirectory) {
+                    if (recursive) collect(f)
+                } else {
+                    val name = f.name ?: ""
+                    if (SmbClient.isVideoFile(name)) videos++
+                    else if (SmbClient.isImageFile(name)) images++
+                }
+            }
+        }
+        collect(root)
+        return videos to images
     }
 
     CompositionLocalProvider(LocalConfigColors provides colors) {
@@ -453,8 +467,9 @@ fun ConfigScreen(
                             testing = true
                             testResult = null
                             scope.launch {
-                                val count = withContext(Dispatchers.IO) { countLocalVideos() }
-                                testResult = "✓ 找到 $count 个视频"
+                                val (v, i) = withContext(Dispatchers.IO) { countLocalMedia() }
+                                testResult = if (showImages) "✓ 找到 $v 个视频、$i 个图片"
+                                             else "✓ 找到 $v 个视频"
                                 testing = false
                             }
                         } else {
@@ -473,14 +488,18 @@ fun ConfigScreen(
                                     username = username.trim(),
                                     password = password,
                                     domain = domain.trim(),
-                                    randomMode = randomMode
+                                    randomMode = randomMode,
+                                    showImages = showImages,
+                                    recursive = recursive
                                 )
                                 val result = withContext(Dispatchers.IO) {
                                     val c = SmbClient(cfg)
                                     try {
-                                        c.testConnection()
-                                        val count = c.listVideoFiles().size
-                                        "✓ 连接成功，找到 $count 个视频"
+                                        val files = c.listMediaFiles(showImages, recursive)
+                                        val v = files.count { !it.isImage }
+                                        val i = files.count { it.isImage }
+                                        if (showImages) "✓ 连接成功，找到 $v 个视频、$i 个图片"
+                                        else "✓ 连接成功，找到 $v 个视频"
                                     } catch (e: Exception) {
                                         "✗ ${e.message ?: "连接失败"}"
                                     } finally {
