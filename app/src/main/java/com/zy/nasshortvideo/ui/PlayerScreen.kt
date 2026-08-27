@@ -1,11 +1,16 @@
 package com.zy.nasshortvideo.ui
 
+import android.content.Context
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
+import android.graphics.Rect
 import android.net.Uri
 import android.view.LayoutInflater
 import android.view.ViewGroup
+import java.io.File
+import java.io.FileOutputStream
 import java.io.InputStream
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -64,6 +69,7 @@ import com.zy.nasshortvideo.player.SmbDataSource
 import com.zy.nasshortvideo.smb.NasFile
 import com.zy.nasshortvideo.smb.SmbClient
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -758,6 +764,126 @@ private fun rotationScaleCorrection(
     return if (corr.isFinite() && corr > 0f) corr else 1f
 }
 
+/** 位图字节数超过该值视为超大图（接近 Canvas 100MB 绘制上限的 99MB），走图库式按需区域解码，避免系统崩溃 */
+private const val HUGE_IMAGE_BYTES = 99L * 1024 * 1024
+
+/** 超大图预览缩略图的最大边长（首屏先显示缩略图，内存 ~16MB 以内） */
+private const val PREVIEW_IMAGE_EDGE = 2048
+
+/** 图片解码后允许的最大边长（通用下采样上限） */
+private const val MAX_IMAGE_EDGE = 4096
+
+/**
+ * 只读图片尺寸（不解码像素，SMB/本地流通用）。
+ * 超大图（高像素照片/全景图）直接 decode 会得到数百 MB 位图，绘制时抛出
+ * "Canvas: trying to draw too large(...) bitmap" 崩溃。这里先只读尺寸，再决定解码策略。
+ */
+private fun readImageBounds(inputProvider: () -> InputStream?): Pair<Int, Int>? {
+    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    inputProvider()?.use { BitmapFactory.decodeStream(it, null, opts) }
+    return if (opts.outWidth > 0 && opts.outHeight > 0) opts.outWidth to opts.outHeight else null
+}
+
+/** 普通图片：全量原画解码（不做任何压缩） */
+private fun decodeFullImage(inputProvider: () -> InputStream?): Bitmap? =
+    inputProvider()?.use { input ->
+        BitmapFactory.decodeStream(input, null, BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        })
+    }
+
+/**
+ * 解码图片并限制最大边长（等比下采样，供超大图预览缩略图使用）。
+ */
+private fun decodeImageSampled(
+    inputProvider: () -> InputStream?,
+    maxEdge: Int = MAX_IMAGE_EDGE
+): Bitmap? {
+    // 第一遍：只读尺寸
+    val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    inputProvider()?.use { BitmapFactory.decodeStream(it, null, boundsOpts) }
+    if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
+
+    // 计算采样倍数：限制最大边长 <= maxEdge
+    var sample = 1
+    val maxDim = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
+    while (maxDim / (sample * 2) >= maxEdge) sample *= 2
+
+    val decodeOpts = BitmapFactory.Options().apply {
+        inSampleSize = sample
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+    }
+    return inputProvider()?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
+}
+
+/**
+ * 创建超大图的按需区域解码器（图库式：放大时才解码可见区域的原图像素）。
+ * BitmapRegionDecoder 需要随机访问源，因此把超大图复制到缓存文件后创建。
+ */
+private fun createRegionDecoder(
+    isLocal: Boolean,
+    context: Context,
+    file: NasFile,
+    client: SmbClient?,
+    cacheDir: File
+): BitmapRegionDecoder? {
+    val cachePath = File(cacheDir, "img_${file.name.hashCode()}_${file.path.hashCode()}.reg").absolutePath
+    return try {
+        if (isLocal) {
+            context.contentResolver.openInputStream(Uri.parse(file.path))?.use { input ->
+                FileOutputStream(cachePath).use { out -> input.copyTo(out) }
+            }
+        } else {
+            client?.openStream(file.path, 0L)?.use { input ->
+                FileOutputStream(cachePath).use { out -> input.copyTo(out) }
+            }
+        }
+        BitmapRegionDecoder.newInstance(cachePath, false)
+    } catch (_: Exception) {
+        null
+    }
+}
+
+/**
+ * 计算当前视口在原图像素坐标系中的可见区域矩形，及合适的解码采样倍数。
+ * vw/vh 容器像素；ow/oh 原图像素；s 用户放大倍数；offsetX/Y 屏幕平移量。
+ */
+private fun computeVisibleRegion(
+    vw: Int, vh: Int, ow: Int, oh: Int,
+    s: Float, offsetX: Float, offsetY: Float
+): Pair<Rect, Int> {
+    if (vw <= 0 || vh <= 0 || ow <= 0 || oh <= 0) return Rect(0, 0, ow, oh) to 1
+    val s0 = min(vw.toFloat() / ow, vh.toFloat() / oh) // 原图 fit 到容器的缩放
+    val rel = s0 * s                                   // 每原图像素对应的屏幕像素数
+    val visW = vw / rel
+    val visH = vh / rel
+    val cx = ow / 2f - offsetX / rel
+    val cy = oh / 2f - offsetY / rel
+    var left = (cx - visW / 2f).toInt().coerceIn(0, ow)
+    var top = (cy - visH / 2f).toInt().coerceIn(0, oh)
+    var right = (cx + visW / 2f).toInt().coerceIn(0, ow)
+    var bottom = (cy + visH / 2f).toInt().coerceIn(0, oh)
+    if (right <= left) right = (left + 1).coerceAtMost(ow)
+    if (bottom <= top) bottom = (top + 1).coerceAtMost(oh)
+    // 采样倍数：放大到 >=100%（rel>=1）时用原画质(sample=1)；仍缩小(<1)时按需采样，保证清晰度且不浪费内存
+    var sample = 1
+    if (rel < 1f) {
+        while (sample * 2 <= 64 && rel * sample < 0.75f) sample *= 2
+    }
+    return Rect(left, top, right, bottom) to sample
+}
+
+/** 超大图加载结果 */
+private data class LoadedHuge(
+    val w: Int,
+    val h: Int,
+    val preview: Bitmap?,
+    val dec: BitmapRegionDecoder?
+)
+
+/** 普通图加载结果 */
+private data class LoadedNormal(val w: Int, val h: Int, val bmp: Bitmap?)
+
 /**
  * 单页渲染：视频用 AndroidView 复用 ExoPlayer，图片用 Image
  * 非当前页不渲染画面（避免闪烁）
@@ -781,16 +907,25 @@ fun VideoPage(
     // 显示容器尺寸（用于旋转后重新等比适配）
     var containerSize by remember { mutableStateOf(IntSize(0, 0)) }
     val isImage = file?.isImage == true
-    // 图片位图（后台加载）
+    // 普通图片位图（后台加载，全量原画）
     var bitmap by remember(file?.path) { mutableStateOf<Bitmap?>(null) }
+    // 超大图：预览缩略图 + 按需区域解码器 + 当前可见区域位图
+    var isHuge by remember(file?.path) { mutableStateOf(false) }
+    var previewBitmap by remember(file?.path) { mutableStateOf<Bitmap?>(null) }
+    var regionDecoder by remember(file?.path) { mutableStateOf<BitmapRegionDecoder?>(null) }
+    var regionBitmap by remember(file?.path) { mutableStateOf<Bitmap?>(null) }
+    var imageW by remember(file?.path) { mutableStateOf(0) }
+    var imageH by remember(file?.path) { mutableStateOf(0) }
+    var maxScale by remember { mutableStateOf(4f) }
+    var lastRegionKey by remember(file?.path) { mutableStateOf<String?>(null) }
 
     // 内容原始宽高：图片用位图尺寸，视频用显示方向尺寸（考虑 metadata 旋转）
     val contentW: Int
     val contentH: Int
     if (isImage) {
         val bmp = bitmap
-        contentW = bmp?.width ?: 0
-        contentH = bmp?.height ?: 0
+        contentW = bmp?.width ?: imageW
+        contentH = bmp?.height ?: imageH
     } else {
         val vs = player.videoSize
         val rotatedMeta = vs.unappliedRotationDegrees == 90 || vs.unappliedRotationDegrees == 270
@@ -802,25 +937,98 @@ fun VideoPage(
         contentW, contentH, containerSize.width, containerSize.height, rotation
     )
 
-    // 图片位图（后台加载）
+    // 图片加载：普通图全量原画；超大图(>99MB)走图库式——先预览缩略图，放大时按需解码可见区域原图像素
     LaunchedEffect(file?.path) {
         if (!isImage) return@LaunchedEffect
-        bitmap = withContext(Dispatchers.IO) {
+        // 重置上一张图片的展示状态与解码器
+        bitmap = null
+        previewBitmap = null
+        regionBitmap = null
+        isHuge = false
+        imageW = 0
+        imageH = 0
+        regionDecoder?.recycle()
+        regionDecoder = null
+        lastRegionKey = null
+        val loaded = withContext(Dispatchers.IO) {
             runCatching {
-                val input: InputStream? = if (isLocal) {
-                    context.contentResolver.openInputStream(Uri.parse(file!!.path))
-                } else {
-                    client?.openStream(file!!.path, 0L)
+                val f = file!!
+                val provider: () -> InputStream? = {
+                    if (isLocal) context.contentResolver.openInputStream(Uri.parse(f.path))
+                    else client?.openStream(f.path, 0L)
                 }
-                input?.use { BitmapFactory.decodeStream(it) }
+                val bounds = readImageBounds(provider) ?: return@runCatching null
+                val huge = bounds.first.toLong() * bounds.second * 4 > HUGE_IMAGE_BYTES
+                if (huge) {
+                    val preview = decodeImageSampled(provider, PREVIEW_IMAGE_EDGE)
+                    val dec = createRegionDecoder(isLocal, context, f, client, context.cacheDir)
+                    LoadedHuge(bounds.first, bounds.second, preview, dec)
+                } else {
+                    LoadedNormal(bounds.first, bounds.second, decodeFullImage(provider))
+                }
             }.getOrNull()
+        }
+        when (loaded) {
+            is LoadedHuge -> {
+                imageW = loaded.w
+                imageH = loaded.h
+                isHuge = true
+                previewBitmap = loaded.preview
+                regionDecoder = loaded.dec
+            }
+            is LoadedNormal -> {
+                imageW = loaded.w
+                imageH = loaded.h
+                bitmap = loaded.bmp
+            }
+            null -> {}
         }
     }
 
     // 图片方向回调：加载完成后上报横竖屏（供全屏方向判断）
-    LaunchedEffect(bitmap) {
-        val bmp = bitmap
-        if (bmp != null) onPortraitChange(bmp.height > bmp.width)
+    LaunchedEffect(imageW, imageH) {
+        if (imageW > 0 && imageH > 0) onPortraitChange(imageH > imageW)
+    }
+
+    // 超大图放大时按需解码可见区域（图库式：放大才加载该区域原图像素，内存始终受控）
+    LaunchedEffect(isHuge, scale, offsetX, offsetY, rotation, containerSize) {
+        val dec = regionDecoder ?: return@LaunchedEffect
+        val vw = containerSize.width
+        val vh = containerSize.height
+        if (!isHuge || rotation % 360f != 0f || scale <= 1.01f || vw <= 0 || vh <= 0 ||
+            imageW <= 0 || imageH <= 0
+        ) {
+            regionBitmap = null
+            return@LaunchedEffect
+        }
+        val (rect, sample) = computeVisibleRegion(vw, vh, imageW, imageH, scale, offsetX, offsetY)
+        val key = "${rect.left},${rect.top},${rect.right},${rect.bottom},$sample"
+        if (key == lastRegionKey) return@LaunchedEffect
+        lastRegionKey = key
+        delay(80) // 轻微防抖：滑动/缩放过程中不立刻解码，停顿后再加载
+        val bmp = withContext(Dispatchers.IO) {
+            runCatching {
+                dec.decodeRegion(rect, BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                })
+            }.getOrNull()
+        }
+        if (regionDecoder === dec) regionBitmap = bmp
+    }
+
+    // 允许放大到查看原画质的上限（至少能 100% 看原始像素）
+    LaunchedEffect(isHuge, imageW, imageH, containerSize) {
+        if (imageW > 0 && containerSize.width > 0) {
+            val s0 = min(containerSize.width.toFloat() / imageW, containerSize.height.toFloat() / imageH)
+            maxScale = max(4f, (1f / s0).coerceAtMost(16f))
+        }
+    }
+
+    // 切换图片时释放超大图解码器
+    val decToRelease = regionDecoder
+    DisposableEffect(file?.path) {
+        onDispose { decToRelease?.recycle() }
     }
 
     // 手势：单击播放/暂停；双指缩放+平移（只在双指时消费事件，单指交给 VerticalPager 滑动）
@@ -835,7 +1043,7 @@ fun VideoPage(
                     if (pressedCount >= 2) {
                         val zoom = event.calculateZoom()
                         val pan = event.calculatePan()
-                        val ns = (scale * zoom).coerceIn(1f, 4f)
+                        val ns = (scale * zoom).coerceIn(1f, maxScale)
                         scale = ns
                         if (ns > 1.001f) {
                             offsetX += pan.x
@@ -858,27 +1066,66 @@ fun VideoPage(
             .then(gestureModifier)
     ) {
         if (isImage) {
-            val bmp = bitmap
-            if (bmp != null) {
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = file?.name,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            rotationZ = rotation
-                            scaleX = scale * rotateCorr
-                            scaleY = scale * rotateCorr
-                            translationX = offsetX
-                            translationY = offsetY
-                        }
-                )
+            if (isHuge) {
+                // 超大图：预览缩略图层 + 放大后的区域原画质层（图库式）
+                Box(Modifier.fillMaxSize()) {
+                    val pv = previewBitmap
+                    if (pv != null) {
+                        Image(
+                            bitmap = pv.asImageBitmap(),
+                            contentDescription = file?.name,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    rotationZ = rotation
+                                    scaleX = scale * rotateCorr
+                                    scaleY = scale * rotateCorr
+                                    translationX = offsetX
+                                    translationY = offsetY
+                                }
+                        )
+                    }
+                    val rb = regionBitmap
+                    if (rb != null && rotation % 360f == 0f && scale > 1.01f) {
+                        Image(
+                            bitmap = rb.asImageBitmap(),
+                            contentDescription = file?.name,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer { rotationZ = rotation }
+                        )
+                    } else if (pv == null) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.align(Alignment.Center),
+                            color = Color.White
+                        )
+                    }
+                }
             } else {
-                CircularProgressIndicator(
-                    modifier = Modifier.align(Alignment.Center),
-                    color = Color.White
-                )
+                val bmp = bitmap
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = file?.name,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                rotationZ = rotation
+                                scaleX = scale * rotateCorr
+                                scaleY = scale * rotateCorr
+                                translationX = offsetX
+                                translationY = offsetY
+                            }
+                    )
+                } else {
+                    CircularProgressIndicator(
+                        modifier = Modifier.align(Alignment.Center),
+                        color = Color.White
+                    )
+                }
             }
         } else {
             AndroidView(
