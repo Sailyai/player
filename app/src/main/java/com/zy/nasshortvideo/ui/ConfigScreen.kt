@@ -30,6 +30,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.documentfile.provider.DocumentFile
+import com.zy.nasshortvideo.ConfigStore
 import com.zy.nasshortvideo.NasConfig
 import com.zy.nasshortvideo.SavedConfigEntry
 import com.zy.nasshortvideo.SavedConfigsStore
@@ -121,6 +122,8 @@ fun ConfigScreen(
     var domain by remember { mutableStateOf(initial.domain) }
     var randomMode by remember { mutableStateOf(initial.randomMode) }
     var showImages by remember { mutableStateOf(initial.showImages) }
+    var showVideos by remember { mutableStateOf(initial.showVideos) }
+    var defaultMuted by remember { mutableStateOf(initial.defaultMuted) }
     var recursive by remember { mutableStateOf(initial.recursive) }
     var localTreeUri by remember { mutableStateOf(initial.localTreeUri) }
     var localDisplayPath by remember { mutableStateOf(initial.localDisplayPath) }
@@ -163,8 +166,8 @@ fun ConfigScreen(
                     if (recursive) collect(f)
                 } else {
                     val name = f.name ?: ""
-                    if (SmbClient.isVideoFile(name)) videos++
-                    else if (SmbClient.isImageFile(name)) images++
+                    if (showVideos && SmbClient.isVideoFile(name)) videos++
+                    else if (showImages && SmbClient.isImageFile(name)) images++
                 }
             }
         }
@@ -428,6 +431,67 @@ fun ConfigScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column {
+                            Text("显示视频", color = colors.textPrimary, fontSize = 15.sp)
+                            Text(
+                                "关闭并开启显示图片时，只检索图片",
+                                color = colors.textSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Switch(
+                            checked = showVideos,
+                            onCheckedChange = { showVideos = it },
+                            colors = switchColors()
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("默认静音", color = colors.textPrimary, fontSize = 15.sp)
+                            Text(
+                                "进入播放时默认静音",
+                                color = colors.textSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Switch(
+                            checked = defaultMuted,
+                            onCheckedChange = { newVal ->
+                                defaultMuted = newVal
+                                // 开关即保存：开启保存默认静音，关闭保存默认关闭
+                                ConfigStore.save(
+                                    context,
+                                    NasConfig(
+                                        host = host.trim(),
+                                        port = port.toIntOrNull() ?: 445,
+                                        share = share.trim(),
+                                        path = path.trim(),
+                                        username = username.trim(),
+                                        password = password,
+                                        domain = domain.trim(),
+                                        randomMode = randomMode,
+                                        sourceType = sourceType,
+                                        localTreeUri = localTreeUri,
+                                        localDisplayPath = localDisplayPath,
+                                        showImages = showImages,
+                                        showVideos = showVideos,
+                                        recursive = recursive,
+                                        defaultMuted = newVal
+                                    )
+                                )
+                            },
+                            colors = switchColors()
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
                             Text("包含子文件夹", color = colors.textPrimary, fontSize = 15.sp)
                             Text(
                                 "把子文件夹中的视频/图片也加入播放列表",
@@ -468,8 +532,13 @@ fun ConfigScreen(
                             testResult = null
                             scope.launch {
                                 val (v, i) = withContext(Dispatchers.IO) { countLocalMedia() }
-                                testResult = if (showImages) "✓ 找到 $v 个视频、$i 个图片"
-                                             else "✓ 找到 $v 个视频"
+                                testResult = buildString {
+                                    append("✓ 找到 ")
+                                    val parts = mutableListOf<String>()
+                                    if (showVideos) parts.add("$v 个视频")
+                                    if (showImages) parts.add("$i 个图片")
+                                    append(parts.joinToString("、").ifEmpty { "0 个媒体文件" })
+                                }
                                 testing = false
                             }
                         } else {
@@ -490,16 +559,22 @@ fun ConfigScreen(
                                     domain = domain.trim(),
                                     randomMode = randomMode,
                                     showImages = showImages,
+                                    showVideos = showVideos,
                                     recursive = recursive
                                 )
                                 val result = withContext(Dispatchers.IO) {
                                     val c = SmbClient(cfg)
                                     try {
-                                        val files = c.listMediaFiles(showImages, recursive)
+                                        val files = c.listMediaFiles(showImages, recursive, showVideos)
                                         val v = files.count { !it.isImage }
                                         val i = files.count { it.isImage }
-                                        if (showImages) "✓ 连接成功，找到 $v 个视频、$i 个图片"
-                                        else "✓ 连接成功，找到 $v 个视频"
+                                        buildString {
+                                            append("✓ 连接成功，找到 ")
+                                            val parts = mutableListOf<String>()
+                                            if (showVideos) parts.add("$v 个视频")
+                                            if (showImages) parts.add("$i 个图片")
+                                            append(parts.joinToString("、").ifEmpty { "0 个媒体文件" })
+                                        }
                                     } catch (e: Exception) {
                                         "✗ ${e.message ?: "连接失败"}"
                                     } finally {
@@ -546,7 +621,9 @@ fun ConfigScreen(
                                 localTreeUri = localTreeUri,
                                 localDisplayPath = localDisplayPath,
                                 showImages = showImages,
-                                recursive = recursive
+                                showVideos = showVideos,
+                                recursive = recursive,
+                                defaultMuted = defaultMuted
                             )
                         )
                     },
@@ -616,7 +693,9 @@ fun ConfigScreen(
                     localTreeUri = localTreeUri,
                     localDisplayPath = localDisplayPath,
                     showImages = showImages,
-                    recursive = recursive
+                    showVideos = showVideos,
+                    recursive = recursive,
+                    defaultMuted = defaultMuted
                 )
                 SavedConfigsStore.save(context, name, cfg)
                 showSaveDialog = false
@@ -642,7 +721,9 @@ fun ConfigScreen(
                 localTreeUri = cfg.localTreeUri
                 localDisplayPath = cfg.localDisplayPath
                 showImages = cfg.showImages
+                showVideos = cfg.showVideos
                 recursive = cfg.recursive
+                defaultMuted = cfg.defaultMuted
                 testResult = null
                 displayedAutoError = null
                 showLoadDialog = false
@@ -677,7 +758,9 @@ fun ConfigScreen(
             localTreeUri = editCfg.localTreeUri
             localDisplayPath = editCfg.localDisplayPath
             showImages = editCfg.showImages
+            showVideos = editCfg.showVideos
             recursive = editCfg.recursive
+            defaultMuted = editCfg.defaultMuted
             testResult = null
             displayedAutoError = null
         }
@@ -793,6 +876,12 @@ fun DirBrowserDialog(
     var error by remember { mutableStateOf<String?>(null) }
     val colors = LocalConfigColors.current
 
+    // 计算上级目录；单层目录或无分隔符时返回空串（回到共享根目录），修复无法返回空目录的问题
+    fun parentOf(p: String): String {
+        val idx = p.lastIndexOf('/')
+        return if (idx < 0) "" else p.substring(0, idx).trimEnd('/')
+    }
+
     // 进入/返回目录时重新加载
     LaunchedEffect(currentPath) {
         dirs = null
@@ -850,7 +939,7 @@ fun DirBrowserDialog(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
-                                        currentPath = currentPath.substringBeforeLast('/').trimEnd('/')
+                                        currentPath = parentOf(currentPath)
                                     }
                                     .padding(vertical = 10.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1156,7 +1245,9 @@ private fun EditSavedConfigDialog(
                             localTreeUri = editConfig.localTreeUri,
                             localDisplayPath = editConfig.localDisplayPath,
                             showImages = editConfig.showImages,
-                            recursive = editConfig.recursive
+                            showVideos = editConfig.showVideos,
+                            recursive = editConfig.recursive,
+                            defaultMuted = editConfig.defaultMuted
                         ))
                     }
                 },
