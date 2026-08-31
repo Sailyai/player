@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,6 +31,8 @@ class MainActivity : ComponentActivity() {
             var currentConfig by remember { mutableStateOf<NasConfig?>(null) }
             // 标记是否进入过播放页：决定设置页返回箭头是回播放页还是退出应用
             var playerWasOpen by remember { mutableStateOf(false) }
+            // 设置浮层：进入设置不销毁播放页，未修改返回后可直接恢复播放
+            var settingsOpen by remember { mutableStateOf(false) }
             // 自动连接时传过来的错误信息（SMB连接失败时）
             var autoError by remember { mutableStateOf<String?>(null) }
             // 是否正在自动尝试连接
@@ -87,12 +90,33 @@ class MainActivity : ComponentActivity() {
                     onExit = { exitApp() }
                 )
             } else {
-                PlayerScreen(
-                    activity = this,
-                    config = cfg,
-                    onOpenConfig = { currentConfig = null },
-                    onExit = { exitApp() }
-                )
+                // 播放页 + 设置浮层：进入设置不销毁播放页，未修改配置返回后可直接恢复播放
+                Box(Modifier.fillMaxSize()) {
+                    key(cfg) {
+                        PlayerScreen(
+                            activity = this@MainActivity,
+                            config = cfg,
+                            settingsOpen = settingsOpen,
+                            onOpenConfig = { settingsOpen = true },
+                            onExit = { exitApp() }
+                        )
+                    }
+                    if (settingsOpen) {
+                        ConfigScreen(
+                            initial = config,
+                            autoErrorMessage = null,
+                            onSave = { newCfg ->
+                                config = newCfg
+                                ConfigStore.save(this@MainActivity, newCfg)
+                                settingsOpen = false
+                                // 配置确实变化时 key(cfg) 会触发播放页重建并重新加载
+                                currentConfig = newCfg
+                            },
+                            onBack = { settingsOpen = false },
+                            onExit = { exitApp() }
+                        )
+                    }
+                }
             }
         }
     }

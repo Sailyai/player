@@ -2,6 +2,7 @@ package com.zy.nasshortvideo.smb
 
 import com.hierynomus.msdtyp.AccessMask
 import com.hierynomus.msfscc.FileAttributes
+import com.hierynomus.msfscc.fileinformation.FileIdBothDirectoryInformation
 import com.hierynomus.mssmb2.SMB2CreateDisposition
 import com.hierynomus.mssmb2.SMB2ShareAccess
 import com.hierynomus.mssmb2.SMBApiException
@@ -95,19 +96,52 @@ class SmbClient(private val config: NasConfig) {
         connection = null
     }
 
+    /** 对外公开：让外部（播放器重试前）主动清理失效连接，下次 open 会自动重连 */
+    @Synchronized
+    fun invalidateConnection() {
+        resetConnection()
+    }
+
     /**
      * 列出媒体文件（视频 + 可选图片）。
+     * includeVideos=false 且 includeImages=true 时只列图片。
      * recursive=true 时递归包含所有子目录中的文件
      */
-    fun listMediaFiles(includeImages: Boolean, recursive: Boolean = false): List<NasFile> = try {
+    fun listMediaFiles(
+        includeImages: Boolean,
+        recursive: Boolean = false,
+        includeVideos: Boolean = true
+    ): List<NasFile> = try {
         val s = connect()
         val dir = config.path.trimStart('/').replace('\\', '/')
         val result = ArrayList<NasFile>()
-        collectMediaFiles(s, dir, includeImages, recursive, result)
+        collectMediaFiles(s, dir, includeImages, includeVideos, recursive, result)
         result.sortedBy { it.name.lowercase() }
     } catch (e: SMBApiException) {
         resetConnection()
         throw RuntimeException("SMB 错误 ${e.statusCode}: ${e.message}", e)
+    }
+
+    /**
+     * 增量列出媒体文件：用 Directory 惰性迭代器逐页拉取目录，每凑够一批立即回调（onChunk），
+     * 上层可边扫边播，无需等全量扫描完成（视频很多时首视频快速开播）
+     */
+    fun listMediaFilesIncremental(
+        includeImages: Boolean,
+        includeVideos: Boolean,
+        recursive: Boolean,
+        onChunk: (List<NasFile>) -> Unit
+    ) {
+        val s = connect()
+        val dir = config.path.trimStart('/').replace('\\', '/')
+        val chunk = ArrayList<NasFile>()
+        try {
+            collectMediaFilesIncremental(s, dir, includeImages, includeVideos, recursive, chunk, onChunk)
+            if (chunk.isNotEmpty()) onChunk(chunk.toList())
+        } catch (e: SMBApiException) {
+            resetConnection()
+            throw RuntimeException("SMB 错误 ${e.statusCode}: ${e.message}", e)
+        }
     }
 
     /** 递归收集目录下的媒体文件 */
@@ -115,6 +149,7 @@ class SmbClient(private val config: NasConfig) {
         s: DiskShare,
         dir: String,
         includeImages: Boolean,
+        includeVideos: Boolean,
         recursive: Boolean,
         out: MutableList<NasFile>
     ) {
@@ -124,8 +159,9 @@ class SmbClient(private val config: NasConfig) {
             val isDir = (info.fileAttributes and FILE_ATTR_DIRECTORY) != 0L
             val path = if (dir.isBlank()) info.fileName else "$dir/${info.fileName}"
             if (isDir) {
-                if (recursive) collectMediaFiles(s, path, includeImages, recursive, out)
-            } else if (isVideoFile(info.fileName) || (includeImages && isImageFile(info.fileName))) {
+                if (recursive) collectMediaFiles(s, path, includeImages, includeVideos, recursive, out)
+            } else if ((includeVideos && isVideoFile(info.fileName)) ||
+                       (includeImages && isImageFile(info.fileName))) {
                 out.add(
                     NasFile(
                         name = info.fileName,
@@ -135,6 +171,58 @@ class SmbClient(private val config: NasConfig) {
                     )
                 )
             }
+        }
+    }
+
+    /**
+     * 增量递归收集：用 Directory 惰性迭代器逐页拉取（每页约一次 SMB 往返），
+     * 每凑够一批立即回调并清空缓冲——首个目录第一页一到即可开播，无需等全量扫描完成。
+     */
+    private fun collectMediaFilesIncremental(
+        s: DiskShare,
+        dir: String,
+        includeImages: Boolean,
+        includeVideos: Boolean,
+        recursive: Boolean,
+        chunk: MutableList<NasFile>,
+        onChunk: (List<NasFile>) -> Unit
+    ) {
+        val directory = s.openDirectory(
+            normalize(dir),
+            EnumSet.of(AccessMask.GENERIC_READ),
+            EnumSet.of(FileAttributes.FILE_ATTRIBUTE_DIRECTORY),
+            SMB2ShareAccess.ALL,
+            SMB2CreateDisposition.FILE_OPEN,
+            null
+        )
+        try {
+            for (info in directory.iterator(FileIdBothDirectoryInformation::class.java)) {
+                if (info.fileName.startsWith(".")) continue
+                val isDir = (info.fileAttributes and FILE_ATTR_DIRECTORY) != 0L
+                val path = if (dir.isBlank()) info.fileName else "$dir/${info.fileName}"
+                if (isDir) {
+                    if (recursive) {
+                        collectMediaFilesIncremental(s, path, includeImages, includeVideos, recursive, chunk, onChunk)
+                    }
+                } else if ((includeVideos && isVideoFile(info.fileName)) ||
+                           (includeImages && isImageFile(info.fileName))) {
+                    chunk.add(
+                        NasFile(
+                            name = info.fileName,
+                            path = path,
+                            size = info.endOfFile,
+                            isImage = isImageFile(info.fileName)
+                        )
+                    )
+                    // 攒够一批立即回调，UI 边扫边出，不必等整个目录扫完
+                    if (chunk.size >= FLUSH_BATCH) {
+                        onChunk(chunk.toList())
+                        chunk.clear()
+                    }
+                }
+            }
+        } finally {
+            runCatching { directory.close() }
         }
     }
 
@@ -195,6 +283,9 @@ class SmbClient(private val config: NasConfig) {
 
     companion object {
         private const val FILE_ATTR_DIRECTORY = 0x10L
+
+        /** 增量扫描：每攒够多少条媒体文件回调一次（控制 UI 刷新频率） */
+        private const val FLUSH_BATCH = 50
 
         private val VIDEO_EXT = setOf(
             "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm",

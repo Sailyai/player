@@ -22,7 +22,9 @@ data class NasConfig(
     val localTreeUri: String = "",  // 本机文件夹的 SAF tree Uri
     val localDisplayPath: String = "", // 本机文件夹显示名
     val showImages: Boolean = false, // 是否显示图片
-    val recursive: Boolean = false  // true=包含子文件夹中的文件
+    val showVideos: Boolean = true,  // 是否显示视频（关掉+开图片=只检索图片）
+    val recursive: Boolean = false,  // true=包含子文件夹中的文件
+    val defaultMuted: Boolean = false // 默认静音开关
 ) {
     val isComplete: Boolean
         get() = if (sourceType == "local") localTreeUri.isNotBlank()
@@ -41,7 +43,9 @@ data class NasConfig(
         put("localTreeUri", localTreeUri)
         put("localDisplayPath", localDisplayPath)
         put("showImages", showImages)
+        put("showVideos", showVideos)
         put("recursive", recursive)
+        put("defaultMuted", defaultMuted)
     }
 
     fun getDisplayName(): String {
@@ -69,7 +73,9 @@ data class NasConfig(
             localTreeUri = json.optString("localTreeUri", ""),
             localDisplayPath = json.optString("localDisplayPath", ""),
             showImages = json.optBoolean("showImages", false),
-            recursive = json.optBoolean("recursive", false)
+            showVideos = json.optBoolean("showVideos", true),
+            recursive = json.optBoolean("recursive", false),
+            defaultMuted = json.optBoolean("defaultMuted", false)
         )
     }
 }
@@ -88,7 +94,9 @@ object ConfigStore {
     private const val K_TREE_URI = "localTreeUri"
     private const val K_LOCAL_PATH = "localDisplayPath"
     private const val K_SHOW_IMAGES = "showImages"
+    private const val K_SHOW_VIDEOS = "showVideos"
     private const val K_RECURSIVE = "recursive"
+    private const val K_DEFAULT_MUTED = "defaultMuted"
 
     fun load(context: Context): NasConfig {
         val sp: SharedPreferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -105,7 +113,9 @@ object ConfigStore {
             localTreeUri = sp.getString(K_TREE_URI, "") ?: "",
             localDisplayPath = sp.getString(K_LOCAL_PATH, "") ?: "",
             showImages = sp.getBoolean(K_SHOW_IMAGES, false),
-            recursive = sp.getBoolean(K_RECURSIVE, false)
+            showVideos = sp.getBoolean(K_SHOW_VIDEOS, true),
+            recursive = sp.getBoolean(K_RECURSIVE, false),
+            defaultMuted = sp.getBoolean(K_DEFAULT_MUTED, false)
         )
     }
 
@@ -124,7 +134,9 @@ object ConfigStore {
             .putString(K_TREE_URI, c.localTreeUri)
             .putString(K_LOCAL_PATH, c.localDisplayPath)
             .putBoolean(K_SHOW_IMAGES, c.showImages)
+            .putBoolean(K_SHOW_VIDEOS, c.showVideos)
             .putBoolean(K_RECURSIVE, c.recursive)
+            .putBoolean(K_DEFAULT_MUTED, c.defaultMuted)
             .apply()
     }
 }

@@ -38,7 +38,14 @@ class SmbDataSource(
 
         // SMB 支持按偏移随机读，seek 时直接从 dataSpec.position 打开（单次打开同时取大小）
         val skipBytes = dataSpec.position
-        val (stream, size) = client.openStreamWithSize(path, skipBytes)
+        val (stream, size) = try {
+            client.openStreamWithSize(path, skipBytes)
+        } catch (e: Exception) {
+            // 传输异常（如 Broken pipe / 连接被服务端关闭）：
+            // 清理失效连接缓存，让 ExoPlayer 重试时重新握手连接
+            client.invalidateConnection()
+            throw e
+        }
         this.stream = stream
         remaining = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
             dataSpec.length

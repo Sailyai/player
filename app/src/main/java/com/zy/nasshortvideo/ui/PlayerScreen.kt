@@ -62,6 +62,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import com.zy.nasshortvideo.ConfigStore
 import com.zy.nasshortvideo.NasConfig
 import com.zy.nasshortvideo.R
 import com.zy.nasshortvideo.player.PlaylistManager
@@ -93,7 +94,8 @@ fun PlayerScreen(
     activity: ComponentActivity,
     config: NasConfig,
     onOpenConfig: () -> Unit,
-    onExit: () -> Unit
+    onExit: () -> Unit,
+    settingsOpen: Boolean = false // 设置浮层打开时为 true，暂停播放；关闭后无更改则恢复
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -119,16 +121,19 @@ fun PlayerScreen(
         }
     }
 
-    // 初始加载（SMB 阻塞 IO 需在后台线程执行）
+    // 初始加载（SMB 阻塞 IO 需在后台线程执行；增量加载边扫边出，UI 无需等全量扫描完成）
     LaunchedEffect(Unit) {
         loading = true
         loadError = null
-        val result = withContext(Dispatchers.IO) { playlist.load() }
+        val result = withContext(Dispatchers.IO) { playlist.loadIncremental() }
         result.fold(
             onSuccess = { loading = false },
             onFailure = { e ->
-                loadError = e.message?.let { "${e.javaClass.simpleName}: $it" }
-                    ?: "${e.javaClass.simpleName}"
+                // 增量已扫出部分文件：保留可播放内容，不视为失败
+                if (playlist.size == 0) {
+                    loadError = e.message?.let { "${e.javaClass.simpleName}: $it" }
+                        ?: "${e.javaClass.simpleName}"
+                }
                 loading = false
             }
         )
@@ -144,12 +149,20 @@ fun PlayerScreen(
             .background(Color.Black)
     ) {
         when {
-            loading -> Box(Modifier.fillMaxSize()) {
-                CircularProgressIndicator(
-                    modifier = Modifier.align(Alignment.Center),
-                    color = Color.White
-                )
-                ExitButton(onExit, Modifier.align(Alignment.TopEnd))
+            // 首个目录尚未扫出任何文件：先显示 UI（进度 + 设置/退出按键），视频到了再切走
+            loading && playlist.size == 0 -> Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                CircularProgressIndicator(color = Color.White)
+                Spacer(Modifier.height(16.dp))
+                Text("正在加载视频列表...", color = Color.White, fontSize = 14.sp)
+                Spacer(Modifier.height(24.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(onClick = onOpenConfig) { Text("设置") }
+                    OutlinedButton(onClick = onExit) { Text("退出", color = Color.White) }
+                }
             }
 
             loadError != null -> Column(
@@ -231,6 +244,7 @@ fun PlayerScreen(
                         .build()
                         .apply {
                             repeatMode = Player.REPEAT_MODE_OFF
+                            volume = if (config.defaultMuted) 0f else 1f // 默认静音开关
                             playWhenReady = true
                             if (items.isNotEmpty()) {
                                 setMediaItems(items, p2m[0] ?: 0, 0L)
@@ -241,6 +255,18 @@ fun PlayerScreen(
                 }
 
                 val scope = rememberCoroutineScope()
+
+                // 设置浮层：记录打开前是否在播放，关闭时（无更改）恢复播放
+                var wasPlayingBeforeSettings by remember { mutableStateOf(false) }
+                LaunchedEffect(settingsOpen) {
+                    if (settingsOpen) {
+                        wasPlayingBeforeSettings = player.isPlaying
+                        player.pause()
+                    } else if (wasPlayingBeforeSettings) {
+                        player.play()
+                        wasPlayingBeforeSettings = false
+                    }
+                }
 
                 /** 全屏切换：实时读取当前资源方向（横屏→横屏，竖屏→保持竖屏不旋转） */
                 fun toggleFullscreen() {
@@ -289,10 +315,44 @@ fun PlayerScreen(
                     if (isImagePage) player.pause() else player.play()
                 }
 
+                /** 增量同步播放器时间线：把新扫出的媒体项追加到时间线末尾（不打断当前播放），并刷新页↔媒体映射 */
+                fun syncPlayerTimeline() {
+                    val lastBuiltPage = mediaIndexToPage.values.maxOrNull() ?: -1
+                    val fromPage = lastBuiltPage + 1
+                    if (fromPage < playlist.size) {
+                        val newItems = ArrayList<MediaItem>()
+                        for (page in fromPage until playlist.size) {
+                            val f = playlist.getForPage(page) ?: continue
+                            if (f.isImage) continue
+                            val uri = if (isLocal) android.net.Uri.parse(f.path)
+                                      else android.net.Uri.parse("nassmb://share/${f.path}")
+                            newItems.add(MediaItem.fromUri(uri))
+                        }
+                        if (newItems.isNotEmpty()) {
+                            player.addMediaItems(player.mediaItemCount, newItems)
+                        }
+                    }
+                    // 无论是否有新项，都刷新映射
+                    val (p2m, m2p) = buildMediaMaps()
+                    pageToMediaIndex = p2m
+                    mediaIndexToPage = m2p
+                }
+
+                // 列表增长（增量扫描出新文件）时，把新增媒体项追加到播放器时间线
+                LaunchedEffect(Unit) {
+                    playlist.files.collect { syncPlayerTimeline() }
+                }
+
                 var playerError by remember { mutableStateOf<String?>(null) }
-                var muted by remember { mutableStateOf(false) }
+                var muted by remember { mutableStateOf(config.defaultMuted) }
+                // Broken pipe / IO 异常自动重试计数（避免无限重试）
+                var ioRetryCount by remember { mutableStateOf(0) }
                 // 解除静音需二次确认
                 var showUnmuteConfirm by remember { mutableStateOf(false) }
+                // 静音状态变化时保存到配置，下次进入播放时记住上一次的状态
+                LaunchedEffect(muted) {
+                    ConfigStore.save(context, config.copy(defaultMuted = muted))
+                }
                 var positionMs by remember { mutableStateOf(0L) }
                 var durationMs by remember { mutableStateOf(0L) }
                 // 点按提示图标：tapShowsPause = true 显示暂停图标，false 显示播放图标
@@ -311,6 +371,22 @@ fun PlayerScreen(
 
                     val listener = object : Player.Listener {
                         override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                            // Broken pipe / IO 类错误：清理失效 SMB 连接后自动重连重试（有限次数）
+                            val isIoError =
+                                error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
+                                error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                                error.cause?.message?.contains("Broken pipe", true) == true ||
+                                error.cause?.cause?.message?.contains("Broken pipe", true) == true
+                            if (isIoError && ioRetryCount < 3) {
+                                ioRetryCount++
+                                playlist.client?.invalidateConnection()
+                                scope.launch {
+                                    delay(500)
+                                    player.prepare()
+                                    player.play()
+                                }
+                                return
+                            }
                             playerError = buildString {
                                 append("播放错误: ")
                                 append(error.errorCodeName)
@@ -367,6 +443,9 @@ fun PlayerScreen(
                     snapshotFlow { pagerState.currentPage }
                         .collect { page ->
                             playerError = null
+                            ioRetryCount = 0
+                            // 翻页前把已扫出的新文件同步进时间线，确保能跳转
+                            syncPlayerTimeline()
                             val f = playlist.getForPage(page) ?: return@collect
                             if (f.isImage) {
                                 player.pause()
@@ -386,6 +465,8 @@ fun PlayerScreen(
                     while (true) {
                         delay(500)
                         if (player.playbackState == Player.STATE_ENDED) {
+                            // 先把增量扫描新出文件同步进时间线，避免播到末尾后无法跳转
+                            syncPlayerTimeline()
                             // 如果当前页不是最后一页，滑到下一页
                             if (pagerState.currentPage < playlist.size - 1) {
                                 scope.launch {
@@ -515,7 +596,7 @@ fun PlayerScreen(
                                 )
                             }
                             Text(
-                                "已加载 ${playlist.size} 个视频",
+                                if (loading) "正在加载 ${playlist.size} 个媒体..." else "已加载 ${playlist.size} 个媒体",
                                 color = Color.White.copy(alpha = 0.75f),
                                 fontSize = 12.sp
                             )
@@ -686,6 +767,26 @@ fun PlayerScreen(
                         titleContentColor = Color.White,
                         textContentColor = Color.White
                     )
+                }
+
+                // 增量扫描仍在进行：半透明浮层提示，但 UI/按键已全部可用（视频先出、无需等全量）
+                if (loading) {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(20.dp)
+                            .background(Color(0x99000000), MaterialTheme.shapes.medium)
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Text("仍在加载更多视频...", color = Color.White, fontSize = 12.sp)
+                    }
                 }
             }
 
