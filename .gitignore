@@ -3,6 +3,8 @@
 build/
 app/build/
 *.apk
+# 例外：根目录的发布包需要入库，方便直接拿到可安装文件
+!/观匣.apk
 
 # 本地工具链（SDK/Gradle，体积大不入库）
 .toolchain/
