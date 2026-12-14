@@ -33,4 +33,21 @@ if not exist "%SRC_APK%" (
 copy /Y "%SRC_APK%" "%ROOT%观匣.apk" >nul
 echo.
 echo [DONE] APK copied to: %ROOT%观匣.apk
+
+rem ---- Copy versioned APK to Z:\ (e.g. Z:\观匣-1.1.apk) ----
+set "APPVER="
+for /f "tokens=2 delims== " %%a in ('findstr /c:"versionName" "%ROOT%app\build.gradle.kts"') do set "APPVER=%%~a"
+
+if defined APPVER (
+    if exist "Z:\" (
+        copy /Y "%SRC_APK%" "Z:\观匣-%APPVER%.apk" >nul
+        if errorlevel 1 (
+            echo [WARN] Failed to copy versioned APK to Z:\
+        ) else (
+            echo [DONE] Versioned APK copied to: Z:\观匣-%APPVER%.apk
+        )
+    ) else (
+        echo [WARN] Z: not available, skipped versioned copy
+    )
+)
 endlocal

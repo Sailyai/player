@@ -2,14 +2,17 @@ package com.zy.nasshortvideo.ui
 
 import android.content.Context
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
 import android.graphics.Rect
 import android.net.Uri
+import android.util.LruCache
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import androidx.activity.ComponentActivity
@@ -23,8 +26,10 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.PagerScope
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -42,11 +47,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -59,7 +66,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
-import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
@@ -103,6 +109,9 @@ fun PlayerScreen(
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+    // 当前屏幕（UI）方向：界面与翻页方向都由它决定，不依赖重力感应
+    val isLandscapeUi =
+        LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     var loading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
@@ -117,9 +126,23 @@ fun PlayerScreen(
         )
     }
 
-    // 全屏切换状态（实际方向判断在播放器分支内实时读取资源方向）
-    var isFullscreen by remember { mutableStateOf(false) }
-    var isLandscape by remember { mutableStateOf(true) }
+    // 1.1：打开软件默认全屏（视频/图片）；全屏只隐藏界面，不再自动改变屏幕方向
+    var isFullscreen by remember { mutableStateOf(true) }
+    // 全屏时图标按键是否显示：默认隐藏，点一下屏幕再出现，3 秒后自动隐藏
+    var fullscreenControlsVisible by remember { mutableStateOf(false) }
+    // 播放器是否正在播放（轮询刷新，供全屏播放/暂停按钮显示）
+    var playing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isFullscreen) {
+        // 进入全屏先短暂显示按键，之后自动隐藏
+        fullscreenControlsVisible = isFullscreen
+    }
+    LaunchedEffect(isFullscreen, fullscreenControlsVisible) {
+        if (isFullscreen && fullscreenControlsVisible) {
+            delay(3000)
+            fullscreenControlsVisible = false
+        }
+    }
 
     // 沉浸式全屏：隐藏状态栏和导航栏（滑动可临时唤出），离开播放页时恢复
     DisposableEffect(Unit) {
@@ -214,6 +237,9 @@ fun PlayerScreen(
                     initialPageOffsetFraction = 0f
                 ) { playlistSize }
 
+                // 手动旋转屏幕后要停留的页
+                var rotateTargetPage by remember { mutableStateOf<Int?>(null) }
+
                 // 列表长度变化时把 pager 收到合法页，防止越界。
                 // 必须放在组合期之外（LaunchedEffect），否则会触发重组循环。
                 LaunchedEffect(playlistSize) {
@@ -286,25 +312,18 @@ fun PlayerScreen(
                     }
                 }
 
-                /** 全屏切换：实时读取当前资源方向（横屏→横屏，竖屏→保持竖屏不旋转） */
+                /** 全屏切换：只切换界面显隐，不改变屏幕方向 */
                 fun toggleFullscreen() {
                     isFullscreen = !isFullscreen
-                    if (isFullscreen) {
-                        val cur = playlist.getForPage(pagerState.currentPage)
-                        val landscape = if (cur?.isImage == true) {
-                            isLandscape // 图片方向由加载回调更新
-                        } else {
-                            val v = player.videoSize
-                            if (v.width > 0 && v.height > 0) isVideoLandscape(v)
-                            else isLandscape
-                        }
-                        activity.requestedOrientation = if (landscape) {
-                            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                        } else {
-                            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT // 竖屏资源不旋转
-                        }
+                }
+
+                /** 手动旋转：整个界面（含按键、翻页方向）一起转，不使用重力感应；翻页始终沿界面竖直方向 */
+                fun rotateScreen() {
+                    rotateTargetPage = pagerState.currentPage
+                    activity.requestedOrientation = if (isLandscapeUi) {
+                        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                     } else {
-                        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                        ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
                     }
                 }
 
@@ -449,13 +468,6 @@ fun PlayerScreen(
                             }
                         }
 
-                        // 视频宽高变化时更新横竖屏状态（供全屏方向判断，考虑旋转metadata）
-                        override fun onVideoSizeChanged(videoSize: VideoSize) {
-                            if (videoSize.width > 0 && videoSize.height > 0) {
-                                isLandscape = isVideoLandscape(videoSize)
-                            }
-                        }
-
                         // 视频自然播完自动切换时同步翻页（手动翻页走 seekTo，reason 非 AUTO 不处理）
                         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
@@ -481,6 +493,7 @@ fun PlayerScreen(
                         val d = player.duration
                         if (d > 0 && d != C.TIME_UNSET) durationMs = d
                         positionMs = player.currentPosition.coerceAtLeast(0)
+                        playing = player.isPlaying
                     }
                 }
 
@@ -556,12 +569,29 @@ fun PlayerScreen(
                     if (wasPlaying) player.pause() else player.play()
                     tapShowsPause = !wasPlaying
                     showTapIcon = true
+                    playing = !wasPlaying
                 }
 
-                VerticalPager(
-                    state = pagerState,
-                    modifier = Modifier.fillMaxSize()
-                ) { page ->
+                // 相邻图片预加载：上滑前就把下一张解进内存缓存，滑过去时直接秒显
+                LaunchedEffect(pagerState.currentPage, playlistSize) {
+                    if (playlistSize <= 1) return@LaunchedEffect
+                    val targets = listOfNotNull(
+                        pagerState.currentPage + 1,
+                        pagerState.currentPage + 2,
+                        (pagerState.currentPage - 1).takeIf { it >= 0 }
+                    )
+                    withContext(Dispatchers.IO) {
+                        val seen = HashSet<String>()
+                        for (p in targets) {
+                            val f = playlist.getForPage(p) ?: continue
+                            if (!f.isImage || !seen.add(f.path)) continue
+                            runCatching { preloadNormalImage(isLocal, context, playlist.client, f) }
+                        }
+                    }
+                }
+
+                // 页面内容：翻页手势始终沿界面竖直方向（横屏时同样是横屏界面的上下滑）
+                val pageContent: @Composable PagerScope.(Int) -> Unit = { page ->
                     val file = playlist.getForPage(page)
                     VideoPage(
                         file = file,
@@ -569,9 +599,33 @@ fun PlayerScreen(
                         client = playlist.client,
                         player = player,
                         isActive = pagerState.currentPage == page,
-                        onTap = { if (file?.isImage != true) togglePlayPause() },
-                        onPortraitChange = { portrait -> isLandscape = !portrait }
+                        onTap = {
+                            if (isFullscreen) {
+                                // 全屏：点一下屏幕切换图标按键显隐（不误触暂停）
+                                fullscreenControlsVisible = !fullscreenControlsVisible
+                            } else if (file?.isImage != true) {
+                                togglePlayPause()
+                            }
+                        },
+                        onRotateScreen = { rotateScreen() },
+                        showControls = !isFullscreen || fullscreenControlsVisible,
+                        controlsBottomPadding =
+                            if (isFullscreen && file?.isImage != true) 84.dp else 16.dp
                     )
+                }
+                // 始终使用竖向翻页：横竖屏切换时不替换 Pager 类型，
+                // 页面内容（图片位图、视频 PlayerView）不会被销毁重建，旋转无重新加载
+                VerticalPager(
+                    state = pagerState,
+                    modifier = Modifier.fillMaxSize(),
+                    pageContent = pageContent
+                )
+
+                // 旋转后停留在原来的页
+                LaunchedEffect(isLandscapeUi) {
+                    val target = rotateTargetPage ?: return@LaunchedEffect
+                    rotateTargetPage = null
+                    pagerState.scrollToPage(target)
                 }
 
                 // 播放器错误浮层
@@ -606,8 +660,8 @@ fun PlayerScreen(
                     }
                 }
 
-                // 点按播放/暂停提示图标
-                if (showTapIcon) {
+                // 点按播放/暂停提示图标（全屏下点按用于唤出按键，不显示该图标）
+                if (showTapIcon && !isFullscreen) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.Center)
@@ -830,20 +884,105 @@ fun PlayerScreen(
                 }
                 }
 
-                // 全屏时：右上角退出全屏 / 退出
+                // 全屏：进度条和图标按键一起隐藏，点一下屏幕再出现（3 秒后自动隐藏）
                 if (isFullscreen) {
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .statusBarsPadding()
-                            .padding(8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        IconButton(onClick = { toggleFullscreen() }) {
-                            Icon(Icons.Filled.FullscreenExit, "退出全屏", tint = Color.White)
+                    val fsFile = playlist.getForPage(pagerState.currentPage)
+
+                    if (fullscreenControlsVisible && fsFile?.isImage != true && playlistSize > 0) {
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(Color.Transparent, Color(0x99000000))
+                                    )
+                                )
+                                .navigationBarsPadding()
+                                .padding(horizontal = 20.dp, vertical = 6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Slider(
+                                value = positionMs.toFloat()
+                                    .coerceIn(0f, durationMs.toFloat().coerceAtLeast(1f)),
+                                onValueChange = { va -> player.seekTo(va.toLong()) },
+                                valueRange = 0f..durationMs.toFloat().coerceAtLeast(1f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(24.dp),
+                                colors = SliderDefaults.colors(
+                                    thumbColor = Accent,
+                                    activeTrackColor = Accent,
+                                    inactiveTrackColor = Color(0x33FFFFFF)
+                                )
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "${formatTime(positionMs)} / ${formatTime(durationMs)}",
+                                    color = Color.White.copy(alpha = 0.8f),
+                                    fontSize = 11.sp
+                                )
+                                Text(
+                                    "${(pagerState.currentPage % playlistSize) + 1} / $playlistSize",
+                                    color = Color.White.copy(alpha = 0.8f),
+                                    fontSize = 11.sp
+                                )
+                            }
                         }
-                        IconButton(onClick = onExit) {
-                            Icon(Icons.Filled.Close, "退出", tint = Color.White)
+                    }
+
+                    if (fullscreenControlsVisible) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .statusBarsPadding()
+                                .padding(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = {
+                                // 静音直接生效；解除静音需二次确认
+                                if (muted) {
+                                    showUnmuteConfirm = true
+                                } else {
+                                    muted = true
+                                    player.volume = 0f
+                                }
+                            }) {
+                                Icon(
+                                    if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                                    contentDescription = if (muted) "取消静音" else "静音",
+                                    tint = Color.White
+                                )
+                            }
+                            IconButton(onClick = { toggleFullscreen() }) {
+                                Icon(Icons.Filled.FullscreenExit, "退出全屏", tint = Color.White)
+                            }
+                            IconButton(onClick = onExit) {
+                                Icon(Icons.Filled.Close, "退出", tint = Color.White)
+                            }
+                        }
+
+                        // 中央播放/暂停：全屏点按只唤出按键，避免误触暂停
+                        if (fsFile?.isImage != true) {
+                            IconButton(
+                                onClick = { togglePlayPause() },
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .size(64.dp)
+                                    .background(Color(0x66000000), CircleShape)
+                            ) {
+                                Icon(
+                                    if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                    contentDescription = if (playing) "暂停" else "播放",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(34.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1043,17 +1182,6 @@ private fun formatTime(ms: Long): String {
 }
 
 /**
- * 判断视频是否横屏。
- * 竖拍视频常带 90°/270° 旋转 metadata（unappliedRotationDegrees），像素宽>高但显示为竖屏，需旋转后比较。
- */
-private fun isVideoLandscape(size: VideoSize): Boolean {
-    val rotated = size.unappliedRotationDegrees == 90 || size.unappliedRotationDegrees == 270
-    val w = if (rotated) size.height else size.width
-    val h = if (rotated) size.width else size.height
-    return w >= h
-}
-
-/**
  * 计算旋转 90°/270° 后保持内容完整等比显示的缩放修正系数（否则画面会被压扁/裁切）。
  * 内容先以 ContentScale.Fit 适配到容器，旋转后宽高互换，需按新方向重新适配。
  */
@@ -1128,29 +1256,86 @@ private fun decodeImageSampled(
 }
 
 /**
- * 创建超大图的按需区域解码器（图库式：放大时才解码可见区域的原图像素）。
- * BitmapRegionDecoder 需要随机访问源，因此把超大图复制到缓存文件后创建。
+ * 已解码图片的内存缓存（按字节数计）。
+ * 邻页预加载后滑过去直接命中；来回翻看同一张图也不再重复拉流/解码。
  */
-private fun createRegionDecoder(
+private val imageBitmapCache = object : LruCache<String, Bitmap>(
+    (Runtime.getRuntime().maxMemory() / 8).coerceAtMost(192L * 1024 * 1024).toInt()
+) {
+    override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+}
+
+/** 缓存键：相对路径 + 文件大小 */
+private fun imageCacheKey(file: NasFile): String = "${file.path}|${file.size}"
+
+/** 图片输入流统一入口（SMB / 本地 SAF 通用） */
+private fun imageInputProvider(
+    isLocal: Boolean,
+    context: Context,
+    client: SmbClient?,
+    path: String
+): () -> InputStream? = {
+    if (isLocal) context.contentResolver.openInputStream(Uri.parse(path))
+    else client?.openStream(path, 0L)
+}
+
+/** 后台预加载普通图片到内存缓存（超大图跳过，等真正放大时再按需区域解码） */
+private fun preloadNormalImage(
+    isLocal: Boolean,
+    context: Context,
+    client: SmbClient?,
+    file: NasFile
+) {
+    val key = imageCacheKey(file)
+    if (imageBitmapCache.get(key) != null) return
+    val provider = imageInputProvider(isLocal, context, client, file.path)
+    val bounds = readImageBounds(provider) ?: return
+    if (bounds.first.toLong() * bounds.second * 4 > HUGE_IMAGE_BYTES) return
+    val bmp = decodeFullImage(provider) ?: return
+    imageBitmapCache.put(key, bmp)
+}
+
+/**
+ * 下载超大图到本地缓存文件（仅一次）。
+ * 之前预览缩略图和区域解码器各下载一次，同一张图要走两遍网络；
+ * 现在先落盘一次，预览与区域解码都复用该文件。
+ * 已存在且大小一致时直接复用，换目录重进也能秒开。
+ */
+private fun downloadImageToCache(
     isLocal: Boolean,
     context: Context,
     file: NasFile,
     client: SmbClient?,
     cacheDir: File
-): BitmapRegionDecoder? {
-    val cachePath = File(cacheDir, "img_${file.name.hashCode()}_${file.path.hashCode()}.reg").absolutePath
+): File? {
+    val cacheFile = File(cacheDir, "img_${file.name.hashCode()}_${file.path.hashCode()}.reg")
+    if (cacheFile.exists() && cacheFile.length() > 0 &&
+        (file.size <= 0L || cacheFile.length() == file.size)
+    ) {
+        return cacheFile
+    }
+    val tmp = File(cacheFile.absolutePath + ".tmp")
     return try {
-        if (isLocal) {
+        val ok = if (isLocal) {
             context.contentResolver.openInputStream(Uri.parse(file.path))?.use { input ->
-                FileOutputStream(cachePath).use { out -> input.copyTo(out) }
-            }
+                FileOutputStream(tmp).use { out -> input.copyTo(out) }
+                true
+            } ?: false
         } else {
             client?.openStream(file.path, 0L)?.use { input ->
-                FileOutputStream(cachePath).use { out -> input.copyTo(out) }
-            }
+                FileOutputStream(tmp).use { out -> input.copyTo(out) }
+                true
+            } ?: false
         }
-        BitmapRegionDecoder.newInstance(cachePath, false)
+        if (ok && tmp.length() > 0) {
+            cacheFile.delete()
+            if (tmp.renameTo(cacheFile)) cacheFile else tmp
+        } else {
+            tmp.delete()
+            null
+        }
     } catch (_: Exception) {
+        tmp.delete()
         null
     }
 }
@@ -1208,7 +1393,12 @@ fun VideoPage(
     player: ExoPlayer,
     isActive: Boolean,
     onTap: () -> Unit,
-    onPortraitChange: (Boolean) -> Unit = {}
+    /** 手动旋转：切换整个屏幕方向（界面、按键、翻页方向一起转） */
+    onRotateScreen: () -> Unit = {},
+    /** 是否显示底部旋转/还原按键（全屏且图标隐藏时传 false） */
+    showControls: Boolean = true,
+    /** 底部按键与屏幕底边的距离（全屏有进度条时上移避免遮挡） */
+    controlsBottomPadding: Dp = 16.dp
 ) {
     val context = LocalContext.current
     var scale by remember { mutableStateOf(1f) }
@@ -1261,18 +1451,30 @@ fun VideoPage(
         regionDecoder?.recycle()
         regionDecoder = null
         lastRegionKey = null
+        val f = file!!
+        val cacheKey = imageCacheKey(f)
+        // 命中内存缓存（含预加载结果）：直接显示，无需拉流解码
+        val cached = imageBitmapCache.get(cacheKey)
+        if (cached != null) {
+            imageW = cached.width
+            imageH = cached.height
+            bitmap = cached
+            return@LaunchedEffect
+        }
         val loaded = withContext(Dispatchers.IO) {
             runCatching {
-                val f = file!!
-                val provider: () -> InputStream? = {
-                    if (isLocal) context.contentResolver.openInputStream(Uri.parse(f.path))
-                    else client?.openStream(f.path, 0L)
-                }
+                val provider = imageInputProvider(isLocal, context, client, f.path)
                 val bounds = readImageBounds(provider) ?: return@runCatching null
                 val huge = bounds.first.toLong() * bounds.second * 4 > HUGE_IMAGE_BYTES
                 if (huge) {
-                    val preview = decodeImageSampled(provider, PREVIEW_IMAGE_EDGE)
-                    val dec = createRegionDecoder(isLocal, context, f, client, context.cacheDir)
+                    // 单次下载到本地缓存：预览与区域解码共用同一份文件
+                    val cacheFile = downloadImageToCache(isLocal, context, f, client, context.cacheDir)
+                    val preview = cacheFile?.let {
+                        decodeImageSampled({ FileInputStream(it) }, PREVIEW_IMAGE_EDGE)
+                    }
+                    val dec = cacheFile?.let {
+                        runCatching { BitmapRegionDecoder.newInstance(it.absolutePath, false) }.getOrNull()
+                    }
                     LoadedHuge(bounds.first, bounds.second, preview, dec)
                 } else {
                     LoadedNormal(bounds.first, bounds.second, decodeFullImage(provider))
@@ -1291,14 +1493,10 @@ fun VideoPage(
                 imageW = loaded.w
                 imageH = loaded.h
                 bitmap = loaded.bmp
+                loaded.bmp?.let { imageBitmapCache.put(cacheKey, it) }
             }
             null -> {}
         }
-    }
-
-    // 图片方向回调：加载完成后上报横竖屏（供全屏方向判断）
-    LaunchedEffect(imageW, imageH) {
-        if (imageW > 0 && imageH > 0) onPortraitChange(imageH > imageW)
     }
 
     // 超大图放大时按需解码可见区域（图库式：放大才加载该区域原图像素，内存始终受控）
@@ -1465,35 +1663,15 @@ fun VideoPage(
             )
         }
 
-        // 底部控制：旋转 / 还原（还原在有缩放、平移或旋转时显示）
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = Color(0x99000000)
+        // 底部控制：旋转 / 还原（全屏且图标隐藏时一起隐藏，点屏幕后随图标一起出现）
+        if (showControls) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = controlsBottomPadding),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier
-                        .clickableNoRipple { rotation = (rotation + 90f) % 360f }
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.RotateRight,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text("旋转", color = Color.White, fontSize = 13.sp)
-                }
-            }
-            if (scale > 1.001f || abs(offsetX) > 1f || abs(offsetY) > 1f || rotation % 360f != 0f) {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
                     color = Color(0x99000000)
@@ -1502,21 +1680,43 @@ fun VideoPage(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier
-                            .clickableNoRipple {
-                                scale = 1f
-                                offsetX = 0f
-                                offsetY = 0f
-                                rotation = 0f
-                            }
+                            .clickableNoRipple { onRotateScreen() }
                             .padding(horizontal = 16.dp, vertical = 8.dp)
                     ) {
                         Icon(
-                            Icons.Filled.Refresh,
+                            Icons.AutoMirrored.Filled.RotateRight,
                             contentDescription = null,
                             tint = Color.White,
                             modifier = Modifier.size(16.dp)
                         )
-                        Text("还原", color = Color.White, fontSize = 13.sp)
+                        Text("旋转", color = Color.White, fontSize = 13.sp)
+                    }
+                }
+                if (scale > 1.001f || abs(offsetX) > 1f || abs(offsetY) > 1f || rotation % 360f != 0f) {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color(0x99000000)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .clickableNoRipple {
+                                    scale = 1f
+                                    offsetX = 0f
+                                    offsetY = 0f
+                                    rotation = 0f
+                                }
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                        ) {
+                            Icon(
+                                Icons.Filled.Refresh,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text("还原", color = Color.White, fontSize = 13.sp)
+                        }
                     }
                 }
             }
