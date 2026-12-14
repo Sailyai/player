@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -129,6 +130,8 @@ fun ConfigScreen(
     var localDisplayPath by remember { mutableStateOf(initial.localDisplayPath) }
     var testing by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<String?>(null) }
+    // 密码明文切换（方便核对是否输错）
+    var showPassword by remember { mutableStateOf(false) }
     var showBrowser by remember { mutableStateOf(false) }
     var showSaveDialog by remember { mutableStateOf(false) }
     var showLoadDialog by remember { mutableStateOf(false) }
@@ -284,8 +287,9 @@ fun ConfigScreen(
                     OutlinedTextField(
                         value = host,
                         onValueChange = { host = it; testResult = null },
-                        label = { Text("NAS IP 地址") },
-                        placeholder = { Text("如 192.168.1.100") },
+                        label = { Text("NAS 地址") },
+                        placeholder = { Text("示例：192.168.1.100") },
+                        supportingText = { Text("填 NAS 的 IP 地址或主机名") },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         colors = darkFieldColors()
@@ -295,6 +299,8 @@ fun ConfigScreen(
                         value = port,
                         onValueChange = { port = it.filter { c -> c.isDigit() }; testResult = null },
                         label = { Text("SMB 端口") },
+                        placeholder = { Text("示例：445") },
+                        supportingText = { Text("默认就是 445，一般不用改") },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -304,8 +310,11 @@ fun ConfigScreen(
                     OutlinedTextField(
                         value = share,
                         onValueChange = { share = it; testResult = null },
-                        label = { Text("共享名称") },
-                        placeholder = { Text("如 media、video、多媒体") },
+                        label = { Text("共享文件夹名称") },
+                        placeholder = { Text("示例：videos") },
+                        supportingText = {
+                            Text("只填被共享文件夹的名称，不要填完整路径（填 D:\\videos 是错的）")
+                        },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         colors = darkFieldColors()
@@ -314,8 +323,9 @@ fun ConfigScreen(
                     OutlinedTextField(
                         value = path,
                         onValueChange = { path = it; testResult = null },
-                        label = { Text("视频目录（相对共享根，可留空）") },
-                        placeholder = { Text("如 movies/2024") },
+                        label = { Text("视频目录") },
+                        placeholder = { Text("示例：2024") },
+                        supportingText = { Text("共享文件夹里的子目录；留空表示直接播共享根目录") },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         colors = darkFieldColors(),
@@ -333,7 +343,9 @@ fun ConfigScreen(
                     OutlinedTextField(
                         value = username,
                         onValueChange = { username = it; testResult = null },
-                        label = { Text("用户名（匿名填 guest）") },
+                        label = { Text("用户名") },
+                        placeholder = { Text("示例：zhangyong") },
+                        supportingText = { Text("Windows 登录账号；匿名访问填 guest") },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         colors = darkFieldColors()
@@ -342,10 +354,36 @@ fun ConfigScreen(
                     OutlinedTextField(
                         value = password,
                         onValueChange = { password = it; testResult = null },
-                        label = { Text("密码（匿名留空）") },
+                        label = { Text("密码") },
+                        placeholder = { Text("示例：该账号的登录密码") },
+                        supportingText = { Text("匿名访问留空") },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
+                        visualTransformation = if (showPassword) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(
+                                    if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = if (showPassword) "隐藏密码" else "显示密码",
+                                    tint = colors.textSecondary
+                                )
+                            }
+                        },
+                        colors = darkFieldColors()
+                    )
+
+                    OutlinedTextField(
+                        value = domain,
+                        onValueChange = { domain = it; testResult = null },
+                        label = { Text("域") },
+                        placeholder = { Text("示例：WORKGROUP") },
+                        supportingText = { Text("绝大多数情况留空；加入了域且用域账号登录时才填") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
                         colors = darkFieldColors()
                     )
                 }
@@ -1172,6 +1210,7 @@ private fun EditSavedConfigDialog(
                     value = editName,
                     onValueChange = { editName = it },
                     label = { Text("配置名称") },
+                    placeholder = { Text("示例：客厅 NAS") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     colors = darkFieldColors()
@@ -1179,7 +1218,9 @@ private fun EditSavedConfigDialog(
                 OutlinedTextField(
                     value = editHost,
                     onValueChange = { editHost = it },
-                    label = { Text("NAS IP 地址") },
+                    label = { Text("NAS 地址") },
+                    placeholder = { Text("示例：192.168.1.100") },
+                    supportingText = { Text("NAS 的 IP 地址或主机名") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     colors = darkFieldColors()
@@ -1188,6 +1229,7 @@ private fun EditSavedConfigDialog(
                     value = editPort,
                     onValueChange = { editPort = it.filter { c -> c.isDigit() } },
                     label = { Text("SMB 端口") },
+                    placeholder = { Text("示例：445") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -1196,7 +1238,9 @@ private fun EditSavedConfigDialog(
                 OutlinedTextField(
                     value = editShare,
                     onValueChange = { editShare = it },
-                    label = { Text("共享名称") },
+                    label = { Text("共享文件夹名称") },
+                    placeholder = { Text("示例：videos") },
+                    supportingText = { Text("只填文件夹名称，不要填完整路径") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     colors = darkFieldColors()
@@ -1205,6 +1249,8 @@ private fun EditSavedConfigDialog(
                     value = editPath,
                     onValueChange = { editPath = it },
                     label = { Text("视频目录") },
+                    placeholder = { Text("示例：2024") },
+                    supportingText = { Text("留空表示直接播共享根目录") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     colors = darkFieldColors()
@@ -1213,6 +1259,8 @@ private fun EditSavedConfigDialog(
                     value = editUsername,
                     onValueChange = { editUsername = it },
                     label = { Text("用户名") },
+                    placeholder = { Text("示例：zhangyong") },
+                    supportingText = { Text("Windows 登录账号；匿名访问填 guest") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     colors = darkFieldColors()
@@ -1221,9 +1269,21 @@ private fun EditSavedConfigDialog(
                     value = editPassword,
                     onValueChange = { editPassword = it },
                     label = { Text("密码") },
+                    placeholder = { Text("示例：该账号的登录密码") },
+                    supportingText = { Text("匿名访问留空") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
+                    colors = darkFieldColors()
+                )
+                OutlinedTextField(
+                    value = editDomain,
+                    onValueChange = { editDomain = it },
+                    label = { Text("域") },
+                    placeholder = { Text("示例：WORKGROUP") },
+                    supportingText = { Text("绝大多数情况留空") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
                     colors = darkFieldColors()
                 )
             }
