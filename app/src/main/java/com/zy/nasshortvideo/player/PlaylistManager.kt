@@ -202,6 +202,23 @@ class PlaylistManager(
     }
 
     /**
+     * 仅从已缓存数据切换范围，不触网、不扫描。
+     *
+     * 用于单元测试验证"切到空目录不能让列表变空"这一不变量
+     * （真实场景走 [switchScope]，它会按需扫描后再决定）。
+     * 生产代码不应直接调用。
+     */
+    internal fun switchScopeFromCacheForTest(newScope: String): Boolean {
+        val target = newScope.trimStart('/').trimEnd('/')
+        val visible = computeVisible(target, reshuffle = false)
+        if (visible.isEmpty()) return false
+        scope = target
+        _files.value = visible
+        currentIndex = 0
+        return true
+    }
+
+    /**
      * 按需扫描单个目录（递归与否取决于配置），结果并入 allFiles。
      * 与全量扫描共用 appendDeduped，因此不会产生重复项。
      *

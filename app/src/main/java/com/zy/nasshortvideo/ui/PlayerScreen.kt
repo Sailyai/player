@@ -203,15 +203,24 @@ fun PlayerScreen(
             }
 
             playlist.size > 0 -> {
+                // 关键：订阅播放列表，使本分支在列表变化（切目录、增量扫描）时重建。
+                // 此前没有订阅，size 虽是实时读取，但变化不会触发重组，
+                // 导致 Pager 的 pageCount 与真实列表长度长期不同步 → 越界闪退。
+                val filesState by playlist.files.collectAsState()
+                val playlistSize = filesState.size
+
                 val pagerState = rememberPagerState(
                     initialPage = 0,
                     initialPageOffsetFraction = 0f
-                ) { playlist.size }
+                ) { playlistSize }
 
-                // 页 ↔ 播放器时间线索引 双向映射（图片页不进播放器时间线，只放视频）。
-                // 注意：只在事件回调 / LaunchedEffect 中赋值，不在组合期写状态——
-                // remember { } 的初始化块不保证只执行一次（重组、配置变更都会重跑），
-                // 在其中给 mutableStateOf 赋值属于组合期副作用。
+                // 列表长度变化时把 pager 收到合法页，防止越界。
+                // 必须放在组合期之外（LaunchedEffect），否则会触发重组循环。
+                LaunchedEffect(playlistSize) {
+                    if (playlistSize > 0 && pagerState.currentPage >= playlistSize) {
+                        pagerState.scrollToPage(playlistSize - 1)
+                    }
+                }
                 var mediaMaps by remember {
                     mutableStateOf(buildMediaIndexMaps(playlist.files.value))
                 }
@@ -240,7 +249,7 @@ fun PlayerScreen(
                         )
                         .build()
                     val items = ArrayList<MediaItem>()
-                    for (page in 0 until playlist.size) {
+                    for (page in 0 until playlistSize) {
                         val f = playlist.getForPage(page) ?: continue
                         if (f.isImage) continue
                         val uri = if (isLocal) android.net.Uri.parse(f.path)
@@ -310,6 +319,8 @@ fun PlayerScreen(
                     mediaMaps = maps
                     val p2m = maps.pageToMedia
                     val items = ArrayList<MediaItem>()
+                    // 必须用实时长度：本函数常在切换目录之后立刻调用，
+                    // 组合期的 playlistSize 是旧快照，会让时间线与真实列表错位。
                     for (page in 0 until playlist.size) {
                         val f = playlist.getForPage(page) ?: continue
                         if (f.isImage) continue
@@ -337,7 +348,9 @@ fun PlayerScreen(
                  * Pager 在组合期会因越界直接崩溃——这是切换目录闪退的根因。
                  */
                 suspend fun rebootToPage(page: Int) {
-                    val safe = page.coerceIn(0, (playlist.size - 1).coerceAtLeast(0))
+                    // 用实时长度：本函数在切换目录之后调用，组合期快照已过期
+                    val liveSize = playlist.size
+                    val safe = page.coerceIn(0, (liveSize - 1).coerceAtLeast(0))
                     if (pagerState.currentPage != safe) {
                         pagerState.scrollToPage(safe)
                     }
@@ -351,9 +364,11 @@ fun PlayerScreen(
                     // 造成时间线与列表错位 → seekTo 跳错视频甚至越界崩溃。
                     val lastBuiltPage = mediaMaps.mediaToPage.keys.maxOrNull() ?: -1
                     val fromPage = lastBuiltPage + 1
-                    if (fromPage in 0 until playlist.size && player.mediaItemCount <= lastBuiltPage.coerceAtLeast(0)) {
+                    // 用实时长度，理由同 rebuildPlayerPlaylist
+                    val liveSize = playlist.size
+                    if (fromPage in 0 until liveSize && player.mediaItemCount <= lastBuiltPage.coerceAtLeast(0)) {
                         val newItems = ArrayList<MediaItem>()
-                        for (page in fromPage until playlist.size) {
+                        for (page in fromPage until liveSize) {
                             val f = playlist.getForPage(page) ?: continue
                             if (f.isImage) continue
                             val uri = if (isLocal) android.net.Uri.parse(f.path)
@@ -515,7 +530,7 @@ fun PlayerScreen(
                             // 先把增量扫描新出文件同步进时间线，避免播到末尾后无法跳转
                             syncPlayerTimeline()
                             // 如果当前页不是最后一页，滑到下一页
-                            if (pagerState.currentPage < playlist.size - 1) {
+                            if (pagerState.currentPage < playlistSize - 1) {
                                 scope.launch {
                                     pagerState.animateScrollToPage(pagerState.currentPage + 1)
                                 }
@@ -643,7 +658,7 @@ fun PlayerScreen(
                                 )
                             }
                             Text(
-                                if (loading) "正在加载 ${playlist.size} 个媒体..." else "已加载 ${playlist.size} 个媒体",
+                                if (loading) "正在加载 ${playlistSize} 个媒体..." else "已加载 ${playlistSize} 个媒体",
                                 color = Color.White.copy(alpha = 0.75f),
                                 fontSize = 12.sp
                             )
@@ -785,7 +800,7 @@ fun PlayerScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                "${(pagerState.currentPage % playlist.size) + 1} / ${playlist.size}",
+                                "${(pagerState.currentPage % playlistSize) + 1} / ${playlistSize}",
                                 color = Color.White.copy(alpha = 0.7f),
                                 fontSize = 12.sp
                             )
@@ -868,6 +883,7 @@ fun PlayerScreen(
                                         return@launch
                                     }
                                 }
+                                // 同上：协程内必须读实时长度，组合期快照会过期
                                 val idx = (0 until playlist.size).firstOrNull {
                                     playlist.getForPage(it)?.path == target.path
                                 } ?: return@launch
@@ -889,17 +905,18 @@ fun PlayerScreen(
                                     dirSwitchError = "「${targetDir.ifEmpty { "共享根目录" }}」下没有可播放的媒体文件"
                                     return@launch
                                 }
-                                // 可见列表变了，必须重建 ExoPlayer 时间线与页↔媒体映射
+                                // 注意：这里必须读 playlist.size 而不是组合期的 playlistSize，
+                                // 协程在切换后才执行，playlistSize 是旧快照会算出越界页。
+                                val liveSize = playlist.size
                                 val newIdx = if (keepPath != null) {
-                                    (0 until playlist.size).firstOrNull {
+                                    (0 until liveSize).firstOrNull {
                                         playlist.getForPage(it)?.path == keepPath
                                     }
                                 } else null
-                                // 先把 pager 收到合法页，再重建播放器。
-                                // 顺序很重要：列表长度已变而 currentPage 仍是旧值时，
-                                // pager 组合期会因越界直接崩溃。
+                                // 顺序很重要：先把 pager 收到合法页，再重建时间线。
+                                // 列表长度已变而 currentPage 仍是旧值时，pager 会越界崩溃。
                                 val safePage = (newIdx ?: 0)
-                                    .coerceIn(0, (playlist.size - 1).coerceAtLeast(0))
+                                    .coerceIn(0, (liveSize - 1).coerceAtLeast(0))
                                 rebootToPage(safePage)
                             }
                         },

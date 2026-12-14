@@ -44,17 +44,9 @@ import androidx.compose.ui.unit.sp
 
 /**
  * 目录树的一个节点。层级关系通过缩进 + 结构本身表达。
+ * 定义在 DirTreeBuilder 内以便单元测试直接验证构建逻辑。
  */
-private data class DirNode(
-    val path: String,
-    val label: String,
-    val depth: Int,
-    val count: Int,
-    /** 是否为当前播放范围（高亮 + 打开态图标） */
-    val isCurrentScope: Boolean,
-    /** 是否为当前视频所在目录（用于区分"你在这"与"播放范围在这"） */
-    val isVideoDir: Boolean
-)
+private typealias DirNode = DirTreeBuilder.Node
 
 /**
  * 目录结构面板（底部上滑）。
@@ -428,42 +420,60 @@ private fun buildDirTree(
     childDirsOf: (String) -> List<String>,
     countInScope: (String) -> Int,
     countDirect: (String) -> Int
-): List<DirNode> {
-    val out = ArrayList<DirNode>()
-    val countOf = { dir: String -> if (recursive) countInScope(dir) else countDirect(dir) }
+): List<DirNode> = DirTreeBuilder.build(
+    currentDir, playScope, recursive, childDirsOf, countInScope, countDirect
+)
 
-    fun node(dir: String, depth: Int) = DirNode(
-        path = dir,
-        label = if (dir.isEmpty()) "共享根目录" else dir.substringAfterLast('/'),
-        depth = depth,
-        count = countOf(dir),
-        isCurrentScope = playScope == dir,
-        isVideoDir = currentDir == dir
+/**
+ * 目录树构建逻辑（纯函数，抽出来以便单元测试）。
+ * 不依赖 Android 框架，可在 JVM 上直接验证。
+ */
+internal object DirTreeBuilder {
+
+    data class Node(
+        val path: String,
+        val label: String,
+        val depth: Int,
+        val count: Int,
+        val isCurrentScope: Boolean,
+        val isVideoDir: Boolean
     )
 
-    // 当前视频所在目录的祖先集合（含自身）
-    val parts = if (currentDir.isEmpty()) emptyList() else currentDir.split('/')
-    val chain = parts.indices.map { parts.take(it + 1).joinToString("/") }.toSet()
+    fun build(
+        currentDir: String,
+        playScope: String,
+        recursive: Boolean,
+        childDirsOf: (String) -> List<String>,
+        countInScope: (String) -> Int,
+        countDirect: (String) -> Int
+    ): List<Node> {
+        val out = ArrayList<Node>()
+        val countOf = { dir: String -> if (recursive) countInScope(dir) else countDirect(dir) }
 
-    // 根永远排第一
-    out.add(node("", 0))
+        fun node(dir: String, depth: Int) = Node(
+            path = dir,
+            label = if (dir.isEmpty()) "共享根目录" else dir.substringAfterLast('/'),
+            depth = depth,
+            count = countOf(dir),
+            isCurrentScope = playScope == dir,
+            isVideoDir = currentDir == dir
+        )
 
-    /**
-     * 递归展开某一层：先列出 dir 的直接子目录（同级并列），
-     * 仅当子目录属于"当前支"时才继续向它的下一层展开。
-     */
-    fun expand(dir: String, depth: Int) {
-        for (child in childDirsOf(dir)) {
-            val childPath = if (dir.isEmpty()) child else "$dir/$child"
-            out.add(node(childPath, depth))
-            // 只有当前支继续下钻；其余分支到此为止
-            if (childPath in chain) {
-                expand(childPath, depth + 1)
+        val parts = if (currentDir.isEmpty()) emptyList() else currentDir.split('/')
+        val chain = parts.indices.map { parts.take(it + 1).joinToString("/") }.toSet()
+
+        out.add(node("", 0))
+
+        fun expand(dir: String, depth: Int) {
+            for (child in childDirsOf(dir)) {
+                val childPath = if (dir.isEmpty()) child else "$dir/$child"
+                out.add(node(childPath, depth))
+                if (childPath in chain) expand(childPath, depth + 1)
+                if (out.size > 500) return
             }
-            if (out.size > 500) return  // 极端情况兜底，避免列表无限增长
         }
-    }
 
-    expand("", 1)
-    return out
+        expand("", 1)
+        return out
+    }
 }
