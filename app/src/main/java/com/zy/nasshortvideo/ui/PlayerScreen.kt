@@ -46,6 +46,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -318,7 +319,9 @@ fun PlayerScreen(
                         items.add(MediaItem.fromUri(uri))
                     }
                     if (items.isEmpty()) return
-                    val isImagePage = playlist.getForPage(pagerState.currentPage)?.isImage == true
+                    // 注意必须用 targetPage 判断：切目录后 pagerState.currentPage 可能还是旧页，
+                    // 用旧页会误判图片页/视频页，导致该播放时暂停或该暂停时播放
+                    val isImagePage = playlist.getForPage(targetPage)?.isImage == true
                     player.setMediaItems(items, p2m[targetPage] ?: 0, 0L)
                     player.prepare()
                     if (isImagePage) player.pause() else player.play()
@@ -365,6 +368,13 @@ fun PlayerScreen(
                 // 点按提示图标：tapShowsPause = true 显示暂停图标，false 显示播放图标
                 var showTapIcon by remember { mutableStateOf(false) }
                 var tapShowsPause by remember { mutableStateOf(false) }
+                // 目录面板开关
+                var showDirPanel by remember { mutableStateOf(false) }
+                // 目录树版本号：knownDirs 变化时用于驱动面板刷新（扫描进行中目录会持续增多）
+                var dirTreeVersion by remember { mutableStateOf(0) }
+                LaunchedEffect(Unit) {
+                    playlist.files.collect { dirTreeVersion++ }
+                }
 
                 val lifecycleOwner = LocalLifecycleOwner.current
                 DisposableEffect(player, lifecycleOwner) {
@@ -668,6 +678,45 @@ fun PlayerScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val cur = playlist.getForPage(pagerState.currentPage)
+
+                    // 路径行：显示当前视频所在目录，右侧「查看文件」打开目录面板
+                    if (cur != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Filled.FolderOpen,
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = 0.55f),
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                if (cur.dir.isEmpty()) "共享根目录" else cur.dir,
+                                color = Color.White.copy(alpha = 0.55f),
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "查看文件",
+                                color = Color(0xFFAFA9EC),
+                                fontSize = 10.sp,
+                                modifier = Modifier
+                                    .background(
+                                        Color(0x33AFA9EC),
+                                        RoundedCornerShape(9.dp)
+                                    )
+                                    .clickableNoRipple { showDirPanel = true }
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+
                     Text(
                         cur?.name ?: "",
                         color = Color.White,
@@ -752,6 +801,52 @@ fun PlayerScreen(
                             Icon(Icons.Filled.Close, "退出", tint = Color.White)
                         }
                     }
+                }
+
+                // 目录面板：查看当前视频所在目录，并把播放范围切到该目录或其上层
+                if (showDirPanel) {
+                    val curFile = playlist.getForPage(pagerState.currentPage)
+                    // dirTreeVersion 仅用于在扫描增量到达时触发重组刷新目录树
+                    @Suppress("UNUSED_EXPRESSION")
+                    dirTreeVersion
+                    DirTreeDialog(
+                        videoName = curFile?.name ?: "",
+                        videoPath = curFile?.path ?: "",
+                        currentDir = curFile?.dir ?: "",
+                        playScope = playlist.currentScope,
+                        recursive = config.recursive,
+                        showTree = playlist.hasDirTree(),
+                        treeVersion = dirTreeVersion,
+
+                        childDirsOf = { playlist.childDirsOf(it) },
+                        countInScope = { playlist.countInScope(it) },
+                        countDirect = { playlist.countDirect(it) },
+                        onSelect = { targetDir ->
+                            showDirPanel = false
+                            val keepPath = curFile?.path
+                            // 切换范围：只改内存过滤，不重新扫描、不重连
+                            playlist.switchScope(targetDir, keepPath)
+                            // 目标范围可能一个媒体都没有（如只含非媒体文件的目录）。
+                            // 此时不能重建播放器：时间线会是空列表，且 UI 的
+                            // currentPage % playlist.size 会除零崩溃。回退原范围并跳过。
+                            if (playlist.size == 0) {
+                                playlist.switchScope(curFile?.dir ?: "", keepPath)
+                            } else {
+                                // 关键：可见列表变了，必须重建 ExoPlayer 时间线与页↔媒体映射，
+                                // 否则 seekTo 会跳到错误的视频
+                                val newIdx = if (keepPath != null) {
+                                    (0 until playlist.size).firstOrNull {
+                                        playlist.getForPage(it)?.path == keepPath
+                                    }
+                                } else null
+                                rebuildPlayerPlaylist(newIdx ?: 0)
+                                if (newIdx != null) {
+                                    scope.launch { pagerState.scrollToPage(newIdx) }
+                                }
+                            }
+                        },
+                        onDismiss = { showDirPanel = false }
+                    )
                 }
 
                 // 解除静音二次确认

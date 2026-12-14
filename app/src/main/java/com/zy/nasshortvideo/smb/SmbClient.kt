@@ -167,7 +167,8 @@ class SmbClient(private val config: NasConfig) {
                         name = info.fileName,
                         path = path,
                         size = info.endOfFile,
-                        isImage = isImageFile(info.fileName)
+                        isImage = isImageFile(info.fileName),
+                        dir = dir
                     )
                 )
             }
@@ -211,7 +212,8 @@ class SmbClient(private val config: NasConfig) {
                             name = info.fileName,
                             path = path,
                             size = info.endOfFile,
-                            isImage = isImageFile(info.fileName)
+                            isImage = isImageFile(info.fileName),
+                            dir = dir
                         )
                     )
                     // 攒够一批立即回调，UI 边扫边出，不必等整个目录扫完
@@ -313,7 +315,9 @@ data class NasFile(
     val name: String,
     val path: String,   // 相对共享根的路径，用 / 分隔
     val size: Long,
-    val isImage: Boolean = false
+    val isImage: Boolean = false,
+    /** 父目录相对路径（不含文件名），空串表示共享根。本地模式存 SAF 相对路径 */
+    val dir: String = ""
 )
 
 /**

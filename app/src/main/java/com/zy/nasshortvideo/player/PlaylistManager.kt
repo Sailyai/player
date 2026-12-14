@@ -31,53 +31,160 @@ class PlaylistManager(
         else -> SmbClient(config)
     }
 
-    /** 当前播放列表（增量扫描时实时增长，Compose 可 collectAsState） */
+    /** 当前可见播放列表（受 scope 过滤；增量扫描时实时增长，Compose 可 collectAsState） */
     private val _files = MutableStateFlow<List<NasFile>>(emptyList())
     val files: StateFlow<List<NasFile>> = _files
+
+    /** 全量扫描结果，不受 scope 影响。整个会话只增不减，切目录时从它过滤 */
+    private var allFiles: List<NasFile> = emptyList()
+
+    /**
+     * 当前播放范围（目录相对路径，空串表示共享根）。
+     * 初始等于配置里的 path；用户通过目录面板切换后仅改这里，不写回 NasConfig——
+     * 否则 config 变化会让 SmbClientHolder 认为连接配置变了而断开重连。
+     */
+    private var scope: String = config.path.trimStart('/').trimEnd('/')
+
+    /** 已扫描到的全部目录路径，用于推导目录树（切兄弟目录时无需额外 IO） */
+    private val knownDirs = LinkedHashSet<String>()
 
     var currentIndex: Int = 0
 
     val size: Int get() = _files.value.size
     val current: NasFile? get() = _files.value.getOrNull(currentIndex)
 
+    /** 当前播放范围 */
+    val currentScope: String get() = scope
+
+    /** 是否处于根范围（未做过滤） */
+    private val atRoot: Boolean get() = scope.isEmpty()
+
+    /** 按 path 去重后写入 allFiles，再刷新可见列表 */
+    private fun appendDeduped(items: List<NasFile>) {
+        if (items.isEmpty()) return
+        val seen = HashSet<String>(allFiles.size + items.size)
+        allFiles.forEach { seen.add(it.path) }
+        val toAdd = items.filter { seen.add(it.path) }
+        if (toAdd.isEmpty()) return
+        allFiles = allFiles + toAdd
+        // 顺带登记目录，供目录树推导（纯内存，无额外 IO）
+        for (f in toAdd) {
+            var d = f.dir
+            while (d.isNotEmpty() && knownDirs.add(d)) {
+                d = d.substringBeforeLast('/', "")
+            }
+        }
+        refreshVisible()
+    }
+
+    /**
+     * 由 allFiles + scope 重新计算可见列表（切目录的唯一出口）。
+     *
+     * 随机模式下不能每次都 shuffled：增量扫描会连续触发本方法，
+     * 每批都重排会让列表顺序持续突变、当前播放项索引错位。
+     * 因此随机顺序只在"切换范围"时重新洗牌一次，增量追加沿用已有顺序
+     * （新扫出的项按扫描顺序追加到末尾，下一轮切换范围时才会参与随机）。
+     */
+    private fun refreshVisible(reshuffle: Boolean = false) {
+        val visible = if (atRoot) {
+            allFiles
+        } else {
+            allFiles.filter { inScope(it.dir, scope) }
+        }
+        _files.value = when {
+            !config.randomMode -> visible
+            reshuffle -> visible.shuffled()
+            else -> {
+                // 保持已洗牌的既有顺序，只把新出现的项追加到末尾（线性复杂度）
+                val byPath = visible.associateBy { it.path }
+                val kept = ArrayList<NasFile>(visible.size)
+                val placed = HashSet<String>(visible.size)
+                for (f in _files.value) {
+                    val hit = byPath[f.path] ?: continue
+                    if (placed.add(hit.path)) kept.add(hit)
+                }
+                for (f in visible) {
+                    if (placed.add(f.path)) kept.add(f)
+                }
+                kept
+            }
+        }
+        if (currentIndex >= _files.value.size) currentIndex = 0
+    }
+
+    /**
+     * 判断某目录是否落在当前播放范围内。
+     * 递归开关打开时包含所有子目录，关闭时只匹配同级——必须与扫描时的行为一致，
+     * 否则会出现"切到某目录却看不到它子目录里的文件"的错位。
+     */
+    private fun inScope(fileDir: String, scopeDir: String): Boolean =
+        if (config.recursive) {
+            fileDir == scopeDir || fileDir.startsWith("$scopeDir/")
+        } else {
+            fileDir == scopeDir
+        }
+
     /**
      * 外部追加文件（去重）：用于 MainActivity 在 tryAutoPlay 之后后台预扫描的结果回传，
      * 首个视频可早于本类自带的扫描到达，避免冷启动等列表完整才出第一帧
      */
     fun addFiles(newFiles: List<NasFile>) {
-        if (newFiles.isEmpty()) return
-        val existing = _files.value
-        val existingPaths = HashSet<String>(existing.size)
-        existing.forEach { existingPaths.add(it.path) }
-        val toAdd = ArrayList<NasFile>(newFiles.size)
-        for (f in newFiles) {
-            if (f.path !in existingPaths) {
-                existingPaths.add(f.path)
-                toAdd.add(f)
-            }
+        appendDeduped(newFiles)
+    }
+
+    /** 切换播放范围；keepPath 用于切目录后仍停在当前视频 */
+    fun switchScope(newScope: String, keepPath: String? = null) {
+        val normalized = newScope.trimStart('/').trimEnd('/')
+        val prevScope = scope
+        val prevVisible = _files.value
+        scope = normalized
+        // 切换范围时重新洗牌一次（随机模式下用户期望新范围是新顺序）
+        refreshVisible(reshuffle = true)
+        // 目标范围为空时不接受切换：空列表会让播放页的 pager 除零崩溃。
+        // 回退到切换前的状态，由调用方决定如何提示。
+        if (_files.value.isEmpty()) {
+            scope = prevScope
+            _files.value = prevVisible
+            return
         }
-        if (toAdd.isNotEmpty()) {
-            _files.value = existing + toAdd
+        if (keepPath != null) {
+            val idx = _files.value.indexOfFirst { it.path == keepPath }
+            if (idx >= 0) currentIndex = idx
         }
     }
 
-    /**
-     * 增量追加去重：按 path 过滤掉列表里已有的条目。
-     *
-     * 必需——同一批文件可能来自两条并行路径（MainActivity 的后台预扫描 +
-     * 本类自身的扫描），两者都会把同一路径推过来。若这里不按 path 去重，
-     * 每次启动会把列表翻倍（10 个文件变成 20 个）。
-     */
-    private fun appendDeduped(items: List<NasFile>) {
-        if (items.isEmpty()) return
-        val existing = _files.value
-        val seen = HashSet<String>(existing.size + items.size)
-        existing.forEach { seen.add(it.path) }
-        val toAdd = items.filter { seen.add(it.path) }
-        if (toAdd.isNotEmpty()) {
-            _files.value = existing + toAdd
-        }
+    // ===== 目录树查询（供目录面板使用） =====
+
+    /** 指定目录的直接子目录名（已排序） */
+    fun childDirsOf(dir: String): List<String> {
+        val prefix = if (dir.isEmpty()) "" else "$dir/"
+        return knownDirs
+            .asSequence()
+            .filter { it.startsWith(prefix) && it != dir }
+            .map { it.removePrefix(prefix).substringBefore('/') }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .sortedBy { it.lowercase() }
+            .toList()
     }
+
+    /** 指定目录范围内（含子目录，取决于递归开关）的媒体数量 */
+    fun countInScope(dir: String): Int =
+        allFiles.count { inScope(it.dir, dir) }
+
+    /** 指定目录直接包含的媒体数量（不含子目录） */
+    fun countDirect(dir: String): Int =
+        allFiles.count { it.dir == dir }
+
+    /** 从共享根到指定目录的完整链路，如 ["2024", "夏天"]（不含根） */
+    fun pathChainOf(dir: String): List<String> {
+        if (dir.isEmpty()) return emptyList()
+        val parts = dir.split('/')
+        return parts.indices.map { parts.take(it + 1).joinToString("/") }
+    }
+
+    /** 目录树是否已有可用数据（扫描尚未出结果时不展示兄弟目录，避免结构残缺） */
+    fun hasDirTree(): Boolean = knownDirs.isNotEmpty()
 
     /**
      * 增量加载：边扫边把每个目录的文件追加到 files（每批按名称排序），
@@ -96,7 +203,7 @@ class PlaylistManager(
             val uri = Uri.parse(config.localTreeUri)
             val root = DocumentFile.fromTreeUri(ctx, uri)
                 ?: throw RuntimeException("无法访问所选文件夹，请返回设置重新选择")
-            collectLocalFiles(root, chunk, ::flush)
+            collectLocalFiles(root, "", chunk, ::flush)
         } else {
             client!!.listMediaFilesIncremental(
                 config.showImages, config.showVideos, config.recursive
@@ -106,20 +213,28 @@ class PlaylistManager(
             }
         }
         flush()
-        if (_files.value.isEmpty()) throw RuntimeException("文件夹里没有可播放的媒体文件")
-        if (config.randomMode) _files.value = _files.value.shuffled()
+        if (allFiles.isEmpty()) throw RuntimeException("文件夹里没有可播放的媒体文件")
         currentIndex = 0
     }
 
-    /** 递归收集本地目录下的媒体文件（每目录扫完 flush 一次，实现增量） */
+    /**
+     * 递归收集本地目录下的媒体文件（每目录扫完 flush 一次，实现增量）。
+     * dirPath 是相对于所选根目录的逻辑路径（用 / 分隔），用于目录面板展示——
+     * 注意不能拿 NasFile.path 推导，因为本地模式下 path 存的是 content:// URI。
+     */
     private fun collectLocalFiles(
         dir: DocumentFile,
+        dirPath: String,
         chunk: MutableList<NasFile>,
         flush: () -> Unit
     ) {
         for (f in dir.listFiles()) {
             if (f.isDirectory) {
-                if (config.recursive) collectLocalFiles(f, chunk, flush)
+                if (config.recursive) {
+                    val childName = f.name ?: continue
+                    val childPath = if (dirPath.isEmpty()) childName else "$dirPath/$childName"
+                    collectLocalFiles(f, childPath, chunk, flush)
+                }
                 continue
             }
             val name = f.name ?: "未命名"
@@ -131,7 +246,8 @@ class PlaylistManager(
                         path = f.uri.toString(),
                         // 不逐文件查询大小（界面未用到），避免本地大目录逐个 SAF query 卡顿
                         size = 0L,
-                        isImage = SmbClient.isImageFile(name)
+                        isImage = SmbClient.isImageFile(name),
+                        dir = dirPath
                     )
                 )
             }
@@ -139,10 +255,11 @@ class PlaylistManager(
         if (chunk.isNotEmpty()) flush()
     }
 
-    /** 切换随机/顺序模式（重新洗牌） */
+    /** 切换随机/顺序模式（基于当前 scope 重新洗牌，保持正在播放的文件位置） */
     fun setRandomMode(random: Boolean) {
         val cur = current
-        _files.value = if (random) _files.value.shuffled() else _files.value
+        val visible = if (atRoot) allFiles else allFiles.filter { inScope(it.dir, scope) }
+        _files.value = if (random) visible.shuffled() else visible
         // 保持当前播放的文件在列表中的位置
         if (cur != null) {
             val idx = _files.value.indexOfFirst { it.path == cur.path }
@@ -150,7 +267,6 @@ class PlaylistManager(
         }
         if (currentIndex >= _files.value.size) currentIndex = 0
     }
-
     fun next(): NasFile? {
         val list = _files.value
         if (list.isEmpty()) return null
