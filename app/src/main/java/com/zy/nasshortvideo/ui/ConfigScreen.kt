@@ -40,59 +40,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-// 主题色（品牌紫）
-private val Accent = Color(0xFF6C5CE7)
-
-/** 设置页配色（日间/夜间模式） */
-private data class ConfigColors(
-    val bg: Color,
-    val cardBg: Color,
-    val fieldBg: Color,
-    val textPrimary: Color,
-    val textSecondary: Color,
-    val textHint: Color,
-    val border: Color,
-    val uncheckedThumb: Color,
-    val uncheckedTrack: Color
-)
-
-private val DarkColors = ConfigColors(
-    bg = Color(0xFF121212),
-    cardBg = Color(0xFF1C1C1E),
-    fieldBg = Color(0xFF232326),
-    textPrimary = Color.White,
-    textSecondary = Color.Gray,
-    textHint = Color(0xFF666666),
-    border = Color(0xFF444444),
-    uncheckedThumb = Color.Gray,
-    uncheckedTrack = Color(0xFF3A3A3C)
-)
-
-private val LightColors = ConfigColors(
-    bg = Color(0xFFF5F5F7),
-    cardBg = Color.White,
-    fieldBg = Color(0xFFF0F0F3),
-    textPrimary = Color(0xFF1A1A1A),
-    textSecondary = Color(0xFF6E6E73),
-    textHint = Color(0xFF9A9AA0),
-    border = Color(0xFFD1D1D6),
-    uncheckedThumb = Color(0xFF8E8E93),
-    uncheckedTrack = Color(0xFFE0E0E3)
-)
-
-private val LocalConfigColors = staticCompositionLocalOf { DarkColors }
-
-/** 日间/夜间模式持久化 */
-private object ThemeStore {
-    private const val PREFS = "theme_prefs"
-    private const val K_DARK = "is_dark"
-    fun load(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(K_DARK, true)
-    fun save(context: Context, isDark: Boolean) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putBoolean(K_DARK, isDark).apply()
-    }
-}
+// 配色与主题持久化已抽到 UiTheme.kt，与目录面板共用同一套（日夜模式保持一致）
 
 /**
  * 设置页：

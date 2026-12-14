@@ -80,8 +80,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-// 主题色（与设置页一致）
-private val Accent = Color(0xFF6C5CE7)
+// 主题色来自 UiTheme.kt（与设置页、目录面板共用同一套）
 
 /**
  * 短视频式播放页：
@@ -809,7 +808,8 @@ fun PlayerScreen(
                     // dirTreeVersion 仅用于在扫描增量到达时触发重组刷新目录树
                     @Suppress("UNUSED_EXPRESSION")
                     dirTreeVersion
-                    DirTreeDialog(
+                    DirTreeSheet(
+
                         videoName = curFile?.name ?: "",
                         videoPath = curFile?.path ?: "",
                         currentDir = curFile?.dir ?: "",
