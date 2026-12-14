@@ -28,6 +28,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 崩溃堆栈落盘：目录切换偶发闪退时用于定位（无 adb 环境也能取到）
+        CrashLogger.install(this)
         setContent {
             var config by remember { mutableStateOf(ConfigStore.load(this)) }
             var currentConfig by remember { mutableStateOf<NasConfig?>(null) }

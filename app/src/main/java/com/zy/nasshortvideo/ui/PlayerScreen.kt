@@ -321,16 +321,37 @@ fun PlayerScreen(
                     // 注意必须用 targetPage 判断：切目录后 pagerState.currentPage 可能还是旧页，
                     // 用旧页会误判图片页/视频页，导致该播放时暂停或该暂停时播放
                     val isImagePage = playlist.getForPage(targetPage)?.isImage == true
-                    player.setMediaItems(items, p2m[targetPage] ?: 0, 0L)
+                    // 媒体索引必须落在 items 范围内，否则 ExoPlayer 会抛
+                    // IllegalArgumentException 直接闪退（切目录后映射与列表可能短暂不一致）
+                    val mediaIdx = (p2m[targetPage] ?: 0).coerceIn(0, items.size - 1)
+                    player.setMediaItems(items, mediaIdx, 0L)
                     player.prepare()
                     if (isImagePage) player.pause() else player.play()
                 }
 
+                /**
+                 * 切范围/跳文件的统一出口。
+                 *
+                 * 顺序严格是「先收 pager → 再重建时间线」。反过来的话，
+                 * 列表长度已经变了而 pagerState.currentPage 仍指向旧页号，
+                 * Pager 在组合期会因越界直接崩溃——这是切换目录闪退的根因。
+                 */
+                suspend fun rebootToPage(page: Int) {
+                    val safe = page.coerceIn(0, (playlist.size - 1).coerceAtLeast(0))
+                    if (pagerState.currentPage != safe) {
+                        pagerState.scrollToPage(safe)
+                    }
+                    rebuildPlayerPlaylist(safe)
+                }
+
                 /** 增量同步播放器时间线：把新扫出的媒体项追加到时间线末尾（不打断当前播放），并刷新页↔媒体映射 */
                 fun syncPlayerTimeline() {
+                    // 只在"列表比时间线还长"时追加。
+                    // 切目录后列表可能变短，此时旧映射会让 fromPage 算错而重复追加，
+                    // 造成时间线与列表错位 → seekTo 跳错视频甚至越界崩溃。
                     val lastBuiltPage = mediaMaps.mediaToPage.keys.maxOrNull() ?: -1
                     val fromPage = lastBuiltPage + 1
-                    if (fromPage < playlist.size) {
+                    if (fromPage in 0 until playlist.size && player.mediaItemCount <= lastBuiltPage.coerceAtLeast(0)) {
                         val newItems = ArrayList<MediaItem>()
                         for (page in fromPage until playlist.size) {
                             val f = playlist.getForPage(page) ?: continue
@@ -830,6 +851,29 @@ fun PlayerScreen(
                         childDirsOf = { playlist.childDirsOf(it) },
                         countInScope = { playlist.countInScope(it) },
                         countDirect = { playlist.countDirect(it) },
+                        filesInDir = { playlist.filesInDir(it) },
+                        currentFilePath = curFile?.path ?: "",
+                        onPlayFile = { target ->
+                            // 直接跳到该文件播放：若它不在当前播放范围内，
+                            // 先把范围切到它的目录，再定位到它
+                            showDirPanel = false
+                            scope.launch {
+                                val targetDir = target.dir
+                                if (playlist.currentScope != targetDir) {
+                                    val ok = withContext(Dispatchers.IO) {
+                                        playlist.switchScope(targetDir, target.path)
+                                    }
+                                    if (!ok) {
+                                        dirSwitchError = "无法切换到「${targetDir.ifEmpty { "共享根目录" }}」"
+                                        return@launch
+                                    }
+                                }
+                                val idx = (0 until playlist.size).firstOrNull {
+                                    playlist.getForPage(it)?.path == target.path
+                                } ?: return@launch
+                                rebootToPage(idx)
+                            }
+                        },
                         onSelect = { targetDir ->
                             showDirPanel = false
                             val keepPath = curFile?.path
@@ -851,12 +895,12 @@ fun PlayerScreen(
                                         playlist.getForPage(it)?.path == keepPath
                                     }
                                 } else null
-                                rebuildPlayerPlaylist(newIdx ?: 0)
-                                // 跳页前必须校验边界：pager 的 pageCount 基于新列表长度，
-                                // 目标页越界会让 pager 抛异常导致闪退
-                                if (newIdx != null && newIdx in 0 until pagerState.pageCount) {
-                                    pagerState.scrollToPage(newIdx)
-                                }
+                                // 先把 pager 收到合法页，再重建播放器。
+                                // 顺序很重要：列表长度已变而 currentPage 仍是旧值时，
+                                // pager 组合期会因越界直接崩溃。
+                                val safePage = (newIdx ?: 0)
+                                    .coerceIn(0, (playlist.size - 1).coerceAtLeast(0))
+                                rebootToPage(safePage)
                             }
                         },
                         onDismiss = { showDirPanel = false }

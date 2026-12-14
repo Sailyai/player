@@ -25,11 +25,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -72,7 +76,10 @@ fun DirTreeSheet(
     childDirsOf: (String) -> List<String>,
     countInScope: (String) -> Int,
     countDirect: (String) -> Int,
+    filesInDir: (String) -> List<com.zy.nasshortvideo.smb.NasFile>,
+    currentFilePath: String,
     onSelect: (String) -> Unit,
+    onPlayFile: (com.zy.nasshortvideo.smb.NasFile) -> Unit,
     onDismiss: () -> Unit
 ) {
     // 必须显式包裹主题：播放页本身没有提供 LocalConfigColors，
@@ -81,6 +88,9 @@ fun DirTreeSheet(
     val context = androidx.compose.ui.platform.LocalContext.current
     val isDark = isDarkTheme(context)
     val colors = if (isDark) DarkColors else LightColors
+
+    // 面板视图：目录树 / 当前目录的文件列表
+    var showFiles by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -158,40 +168,152 @@ fun DirTreeSheet(
                 )
             }
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
 
-            val dirs = remember(currentDir, playScope, recursive, treeVersion) {
-                buildDirTree(
-                    currentDir = currentDir,
-                    playScope = playScope,
-                    recursive = recursive,
-                    childDirsOf = childDirsOf,
-                    countInScope = countInScope,
-                    countDirect = countDirect
-                )
+            // 视图切换：目录树 / 文件列表
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SheetTab("目录", !showFiles, colors) { showFiles = false }
+                SheetTab("文件", showFiles, colors) { showFiles = true }
             }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                for (node in dirs) {
-                    DirTreeRow(node, colors, onSelect)
+            Spacer(Modifier.height(8.dp))
+
+            if (showFiles) {
+                // ===== 文件列表：像文件管理器一样列出当前目录下的文件，点击即播放 =====
+                val fileList = remember(currentDir, treeVersion) { filesInDir(currentDir) }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    if (fileList.isEmpty()) {
+                        Text(
+                            "此文件夹下没有媒体文件",
+                            color = colors.textSecondary,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(vertical = 16.dp, horizontal = 4.dp)
+                        )
+                    }
+                    for (f in fileList) {
+                        FileRow(
+                            name = f.name,
+                            isPlaying = f.path == currentFilePath,
+                            colors = colors,
+                            onClick = { onPlayFile(f) }
+                        )
+                    }
+                }
+            } else {
+                val dirs = remember(currentDir, playScope, recursive, treeVersion) {
+                    buildDirTree(
+                        currentDir = currentDir,
+                        playScope = playScope,
+                        recursive = recursive,
+                        childDirsOf = childDirsOf,
+                        countInScope = countInScope,
+                        countDirect = countDirect
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    for (node in dirs) {
+                        DirTreeRow(node, colors, onSelect)
+                    }
                 }
             }
 
             Spacer(Modifier.height(8.dp))
             Text(
-                if (recursive) {
-                    "灰色数字为该目录（含子目录）的媒体数"
-                } else {
-                    "当前未开启「包含子文件夹」，只统计直属文件；灰色为「无」的目录切换后没有文件"
+                when {
+                    showFiles -> "点击文件名直接跳转播放该文件"
+                    recursive -> "数字为该目录（含子目录）的媒体数，点击切换播放范围"
+                    else -> "未开启「包含子文件夹」，只统计直属文件；灰色「无」的目录切换后没有文件"
                 },
                 color = colors.textHint,
                 fontSize = 11.sp,
                 lineHeight = 15.sp
+            )
+        }
+    }
+}
+
+/** 视图切换标签 */
+@Composable
+private fun SheetTab(
+    text: String,
+    active: Boolean,
+    colors: ConfigColors,
+    onClick: () -> Unit
+) {
+    Text(
+        text,
+        color = if (active) colors.textPrimary else colors.textSecondary,
+        fontSize = 14.sp,
+        fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+        modifier = Modifier
+            .background(
+                if (active) Accent.copy(alpha = 0.18f) else Color.Transparent,
+                RoundedCornerShape(8.dp)
+            )
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { onClick() }
+            .padding(horizontal = 14.dp, vertical = 6.dp)
+    )
+}
+
+/** 文件行：点击直接播放该文件 */
+@Composable
+private fun FileRow(
+    name: String,
+    isPlaying: Boolean,
+    colors: ConfigColors,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                if (isPlaying) Accent.copy(alpha = 0.18f) else Color.Transparent,
+                RoundedCornerShape(8.dp)
+            )
+            .clickable(enabled = !isPlaying) { onClick() }
+            .padding(horizontal = 10.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            Icons.Filled.PlayArrow,
+            contentDescription = null,
+            tint = if (isPlaying) Accent else colors.textSecondary,
+            modifier = Modifier.size(16.dp)
+        )
+        Spacer(Modifier.width(9.dp))
+        Text(
+            name,
+            color = colors.textPrimary,
+            fontSize = 14.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        if (isPlaying) {
+            Text(
+                "播放中",
+                color = Accent,
+                fontSize = 11.sp,
+                modifier = Modifier
+                    .background(Accent.copy(alpha = 0.16f), RoundedCornerShape(5.dp))
+                    .padding(horizontal = 5.dp, vertical = 2.dp)
             )
         }
     }

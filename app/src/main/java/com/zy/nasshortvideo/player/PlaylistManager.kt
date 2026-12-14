@@ -95,37 +95,44 @@ class PlaylistManager(
     }
 
     /**
-     * 由 allFiles + scope 重新计算可见列表（切目录的唯一出口）。
-     *
-     * 随机模式下不能每次都 shuffled：增量扫描会连续触发本方法，
-     * 每批都重排会让列表顺序持续突变、当前播放项索引错位。
-     * 因此随机顺序只在"切换范围"时重新洗牌一次，增量追加沿用已有顺序
-     * （新扫出的项按扫描顺序追加到末尾，下一轮切换范围时才会参与随机）。
+     * 计算某范围内的可见列表（纯函数，不改任何状态）。
+     * 切换目录时用它先算出结果，再一次性提交——避免出现"列表瞬间为空"
+     * 的中间状态：播放页 Pager 的 pageCount 读到 0 而 currentPage 还指向旧页号，
+     * 会让 Pager 内部索引越界直接崩溃。
      */
-    private fun refreshVisible(reshuffle: Boolean = false) {
-        val visible = if (atRoot) {
-            allFiles
-        } else {
-            allFiles.filter { inScope(it.dir, scope) }
-        }
-        _files.value = when {
-            !config.randomMode -> visible
-            reshuffle -> visible.shuffled()
+    private fun computeVisible(targetScope: String, reshuffle: Boolean): List<NasFile> {
+        val base = if (targetScope.isEmpty()) allFiles else allFiles.filter { inScope(it.dir, targetScope) }
+        return when {
+            !config.randomMode -> base
+            reshuffle -> base.shuffled()
             else -> {
-                // 保持已洗牌的既有顺序，只把新出现的项追加到末尾（线性复杂度）
-                val byPath = visible.associateBy { it.path }
-                val kept = ArrayList<NasFile>(visible.size)
-                val placed = HashSet<String>(visible.size)
+                // 保持既有顺序，只把新出现的项追加到末尾（线性复杂度）
+                val byPath = base.associateBy { it.path }
+                val kept = ArrayList<NasFile>(base.size)
+                val placed = HashSet<String>(base.size)
                 for (f in _files.value) {
                     val hit = byPath[f.path] ?: continue
                     if (placed.add(hit.path)) kept.add(hit)
                 }
-                for (f in visible) {
+                for (f in base) {
                     if (placed.add(f.path)) kept.add(f)
                 }
                 kept
             }
         }
+    }
+
+    /**
+     * 由 allFiles + scope 重新计算可见列表（增量扫描的出口）。
+     *
+     * 随机模式下不能每次都 shuffled：增量扫描会连续触发本方法，
+     * 每批都重排会让列表顺序持续突变、当前播放项索引错位。
+     */
+    private fun refreshVisible() {
+        val visible = computeVisible(scope, reshuffle = false)
+        // 绝不把已有内容替换成空列表：空列表会让播放页 Pager 崩溃
+        if (visible.isEmpty() && _files.value.isNotEmpty()) return
+        _files.value = visible
         if (currentIndex >= _files.value.size) currentIndex = 0
     }
 
@@ -161,35 +168,36 @@ class PlaylistManager(
      * 若目标目录的内容尚未被扫描过（allFiles 里没有它的文件），这里会**即时扫描该目录**
      * 并补进 allFiles。这是必需的：初始扫描只覆盖配置里的 path 及其子目录，
      * 用户切到同级的其他目录时，那里根本没有数据，否则会表现为
-     * "切过去一个文件都没有"。扫描只补这一支，不影响已有数据。
+     * "切过去一个文件都没有"。
      *
-     * @return true 表示切换成功；false 表示该目录确实没有可播放媒体（已回滚）
+     * 全流程"先算后提交"：任何时刻都不会把 _files 置为空列表，
+     * 因为播放页 Pager 的 pageCount 是读 playlist.size 的 lambda，
+     * 一旦读到 0 而 currentPage 仍是旧页号，Pager 内部会索引越界崩溃。
+     *
+     * @return true 表示切换成功；false 表示该目录确实没有可播放媒体（状态完全未变）
      */
     suspend fun switchScope(newScope: String, keepPath: String? = null): Boolean {
-        val normalized = newScope.trimStart('/').trimEnd('/')
-        val prevScope = scope
-        val prevVisible = _files.value
+        val target = newScope.trimStart('/').trimEnd('/')
 
-        scope = normalized
-        refreshVisible(reshuffle = true)
+        // 1) 先按目标范围算一次（此时尚未改动任何状态）
+        var visible = computeVisible(target, reshuffle = true)
 
-        // 目标范围为空 → 可能只是还没扫过，尝试按需扫描一次
-        if (_files.value.isEmpty()) {
-            val scanned = runCatching { scanInto(normalized) }.getOrDefault(false)
-            if (scanned) refreshVisible(reshuffle = true)
+        // 2) 为空说明可能只是没扫过，按需扫描后再算（仍不改状态）
+        if (visible.isEmpty() && target !in scannedDirs) {
+            val scanned = runCatching { scanInto(target) }.getOrDefault(false)
+            if (scanned) visible = computeVisible(target, reshuffle = true)
         }
 
-        // 扫描后仍为空：该目录确实没有媒体。回滚，避免播放列表变空导致播放页崩溃
-        if (_files.value.isEmpty()) {
-            scope = prevScope
-            _files.value = prevVisible
-            return false
-        }
+        // 3) 依然为空：该目录确实没有媒体。什么都不改，直接返回失败
+        if (visible.isEmpty()) return false
 
-        if (keepPath != null) {
-            val idx = _files.value.indexOfFirst { it.path == keepPath }
-            if (idx >= 0) currentIndex = idx
-        }
+        // 4) 提交：scope 与可见列表同时生效
+        scope = target
+        _files.value = visible
+
+        currentIndex = if (keepPath != null) {
+            visible.indexOfFirst { it.path == keepPath }.takeIf { it >= 0 } ?: 0
+        } else 0
         return true
     }
 
@@ -252,6 +260,10 @@ class PlaylistManager(
     /** 指定目录直接包含的媒体数量（不含子目录） */
     fun countDirect(dir: String): Int =
         allFiles.count { it.dir == dir }
+
+    /** 指定目录直接包含的媒体文件（不含子目录），按名称排序，供面板列出文件 */
+    fun filesInDir(dir: String): List<NasFile> =
+        allFiles.filter { it.dir == dir }.sortedBy { it.name.lowercase() }
 
     /** 从共享根到指定目录的完整链路，如 ["2024", "夏天"]（不含根） */
     fun pathChainOf(dir: String): List<String> {
@@ -337,8 +349,9 @@ class PlaylistManager(
     /** 切换随机/顺序模式（基于当前 scope 重新洗牌，保持正在播放的文件位置） */
     fun setRandomMode(random: Boolean) {
         val cur = current
-        val visible = if (atRoot) allFiles else allFiles.filter { inScope(it.dir, scope) }
-        _files.value = if (random) visible.shuffled() else visible
+        val base = if (scope.isEmpty()) allFiles else allFiles.filter { inScope(it.dir, scope) }
+        if (base.isEmpty()) return  // 兜底：绝不让列表变空
+        _files.value = if (random) base.shuffled() else base
         // 保持当前播放的文件在列表中的位置
         if (cur != null) {
             val idx = _files.value.indexOfFirst { it.path == cur.path }

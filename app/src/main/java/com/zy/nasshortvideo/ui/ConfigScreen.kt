@@ -648,6 +648,51 @@ fun ConfigScreen(
 
             Spacer(Modifier.height(4.dp))
 
+            // 崩溃日志（排查闪退用；有记录时才显示）
+            val crashFiles = remember { com.zy.nasshortvideo.CrashLogger.list(context) }
+            if (crashFiles.isNotEmpty()) {
+                var showCrash by remember { mutableStateOf(false) }
+                OutlinedButton(
+                    onClick = { showCrash = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFFB74D))
+                ) {
+                    Icon(Icons.Filled.Warning, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("查看崩溃日志（${crashFiles.size}）")
+                }
+                if (showCrash) {
+                    AlertDialog(
+                        onDismissRequest = { showCrash = false },
+                        title = { Text("崩溃日志", fontSize = 16.sp) },
+                        text = {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 380.dp)
+                                    .verticalScroll(rememberScrollState())
+                            ) {
+                                Text(
+                                    runCatching { crashFiles.first().readText() }.getOrDefault("读取失败"),
+                                    color = colors.textPrimary,
+                                    fontSize = 11.sp,
+                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { showCrash = false }) {
+                                Text("关闭", color = Accent)
+                            }
+                        },
+                        containerColor = colors.cardBg,
+                        titleContentColor = colors.textPrimary,
+                        textContentColor = colors.textPrimary
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+
             // 退出应用
             OutlinedButton(
                 onClick = onExit,
