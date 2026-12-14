@@ -62,6 +62,24 @@ class PlaylistManager(
     }
 
     /**
+     * 增量追加去重：按 path 过滤掉列表里已有的条目。
+     *
+     * 必需——同一批文件可能来自两条并行路径（MainActivity 的后台预扫描 +
+     * 本类自身的扫描），两者都会把同一路径推过来。若这里不按 path 去重，
+     * 每次启动会把列表翻倍（10 个文件变成 20 个）。
+     */
+    private fun appendDeduped(items: List<NasFile>) {
+        if (items.isEmpty()) return
+        val existing = _files.value
+        val seen = HashSet<String>(existing.size + items.size)
+        existing.forEach { seen.add(it.path) }
+        val toAdd = items.filter { seen.add(it.path) }
+        if (toAdd.isNotEmpty()) {
+            _files.value = existing + toAdd
+        }
+    }
+
+    /**
      * 增量加载：边扫边把每个目录的文件追加到 files（每批按名称排序），
      * 首个目录的文件一出现 UI 即可开播，无需等全量扫描完成（视频很多时首视频快速开播）。
      */
@@ -70,7 +88,7 @@ class PlaylistManager(
         fun flush() {
             if (chunk.isEmpty()) return
             chunk.sortBy { it.name.lowercase() }
-            _files.value = _files.value + chunk
+            appendDeduped(chunk)
             chunk.clear()
         }
         if (isLocal) {
