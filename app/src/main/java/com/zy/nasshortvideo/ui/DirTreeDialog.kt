@@ -2,6 +2,7 @@ package com.zy.nasshortvideo.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,13 +23,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -39,29 +39,27 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * 目录树的一个节点。层级关系完全通过树结构表达，不靠平铺列表。
+ * 目录树的一个节点。层级关系通过缩进 + 结构本身表达。
  */
 private data class DirNode(
     val path: String,
     val label: String,
     val depth: Int,
     val count: Int,
+    /** 是否为当前播放范围（高亮 + 打开态图标） */
     val isCurrentScope: Boolean,
-    val isVideoDir: Boolean,
-    /** 是否为当前视频所在的祖先链路（用不同图标强调"你在这一支上"） */
-    val onActiveChain: Boolean,
-    val hasChildren: Boolean
+    /** 是否为当前视频所在目录（用于区分"你在这"与"播放范围在这"） */
+    val isVideoDir: Boolean
 )
 
 /**
  * 目录结构面板（底部上滑）。
  *
- * 采用树形缩进表达层级：从共享根出发，逐层展开当前视频所在的那一支，
- * 每一层同时列出该层的兄弟目录，所以能一眼看出"谁是谁的子目录"，
- * 也能横向跳到相邻文件夹。
+ * 树形结构：从共享根出发，沿"当前视频所在目录"这一支逐层向下，
+ * 每一层列出该层的全部兄弟目录，缩进一级，因此父子关系一眼可见。
+ * 非当前支的目录只列一层，不向下展开，避免整棵树铺开。
  *
- * 弹窗从屏幕底部升起、紧贴底边；配色跟随设置页的日间/夜间模式，
- * 不写死暗色。
+ * 配色完全取自 LocalConfigColors（与设置页同一套），不写死暗色。
  */
 @Composable
 fun DirTreeSheet(
@@ -70,7 +68,6 @@ fun DirTreeSheet(
     currentDir: String,
     playScope: String,
     recursive: Boolean,
-    showTree: Boolean,
     treeVersion: Int,
     childDirsOf: (String) -> List<String>,
     countInScope: (String) -> Int,
@@ -78,44 +75,47 @@ fun DirTreeSheet(
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val colors = LocalConfigColors.current
+    // 必须显式包裹主题：播放页本身没有提供 LocalConfigColors，
+    // 否则这里会拿到 staticCompositionLocalOf 的默认值（恒为暗色），
+    // 导致设置页切成日间后目录面板仍是暗的。
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val isDark = isDarkTheme(context)
+    val colors = if (isDark) DarkColors else LightColors
 
-    // 底部弹窗：铺满全屏，内部内容靠底对齐，这样面板紧贴屏幕下沿
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0x99000000))
-            .clickable(indication = null, interactionSource = androidx.compose.foundation.interaction.MutableInteractionSource()) {
-                onDismiss()
-            },
+            .background(if (isDark) Color(0x99000000) else Color(0x66000000))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { onDismiss() },
         contentAlignment = Alignment.BottomCenter
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.72f)
-                .background(
-                    colors.bg,
-                    RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
-                )
-                // 吃掉点击事件，避免点面板内部触发外部关闭
-                .clickable(indication = null, interactionSource = androidx.compose.foundation.interaction.MutableInteractionSource()) { }
+                .fillMaxHeight(0.78f)
+                .background(colors.bg, RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { }
                 .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(horizontal = 14.dp)
+                .padding(horizontal = 16.dp)
                 .padding(top = 10.dp, bottom = 12.dp)
         ) {
-            // 顶部拖拽指示条
+            // 拖拽指示条
             Box(
                 modifier = Modifier
-                    .width(34.dp)
-                    .height(3.dp)
+                    .width(36.dp)
+                    .height(4.dp)
                     .background(colors.border, RoundedCornerShape(2.dp))
                     .align(Alignment.CenterHorizontally)
             )
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
 
-            // 标题行
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -123,59 +123,48 @@ fun DirTreeSheet(
                 Text(
                     "播放范围",
                     color = colors.textPrimary,
-                    fontSize = 15.sp,
+                    fontSize = 17.sp,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.weight(1f)
                 )
-                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
                     Icon(
                         Icons.Filled.Close,
                         contentDescription = "关闭",
                         tint = colors.textSecondary,
-                        modifier = Modifier.size(17.dp)
+                        modifier = Modifier.size(19.dp)
                     )
                 }
             }
 
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
 
             // 当前视频位置
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(colors.fieldBg, RoundedCornerShape(9.dp))
-                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                    .background(colors.fieldBg, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
             ) {
-                Text("当前文件", color = colors.textHint, fontSize = 10.sp)
-                Spacer(Modifier.height(3.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        Icons.Filled.Description,
-                        contentDescription = null,
-                        tint = Accent,
-                        modifier = Modifier.size(12.dp)
-                    )
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        videoPath.ifBlank { videoName },
-                        color = colors.textPrimary,
-                        fontSize = 11.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                Text("当前文件", color = colors.textSecondary, fontSize = 12.sp)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    videoPath.ifBlank { videoName },
+                    color = colors.textPrimary,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
 
-            val nodes = androidx.compose.runtime.remember(
-                currentDir, playScope, recursive, showTree, treeVersion
-            ) {
+            val dirs = remember(currentDir, playScope, recursive, treeVersion) {
                 buildDirTree(
                     currentDir = currentDir,
                     playScope = playScope,
                     recursive = recursive,
-                    showTree = showTree,
                     childDirsOf = childDirsOf,
                     countInScope = countInScope,
                     countDirect = countDirect
@@ -188,18 +177,27 @@ fun DirTreeSheet(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                for (node in nodes) {
-                    DirTreeRow(node = node, colors = colors, onSelect = onSelect)
+                for (node in dirs) {
+                    DirTreeRow(node, colors, onSelect)
                 }
             }
+
+            Spacer(Modifier.height(8.dp))
+            Text(
+                if (recursive) {
+                    "灰色数字为该目录（含子目录）的媒体数"
+                } else {
+                    "当前未开启「包含子文件夹」，只统计直属文件；灰色为「无」的目录切换后没有文件"
+                },
+                color = colors.textHint,
+                fontSize = 11.sp,
+                lineHeight = 15.sp
+            )
         }
     }
 }
 
-/**
- * 单行目录节点。
- * 缩进 + 左侧竖线共同表达层级；当前播放范围高亮，当前视频所在目录用打开态图标区分。
- */
+/** 单行目录：缩进 + 图标 + 名称 + 数量 */
 @Composable
 private fun DirTreeRow(
     node: DirNode,
@@ -207,115 +205,104 @@ private fun DirTreeRow(
     onSelect: (String) -> Unit
 ) {
     val indent = indentFor(node.depth)
-    // 空目录不可选：切过去播放列表会变空
+    // 空目录不可切换：切过去播放列表会变空
     val selectable = !node.isCurrentScope && node.count > 0
-    val rowBg = when {
-        node.isCurrentScope -> Accent.copy(alpha = 0.22f)
-        else -> Color.Transparent
-    }
+    val empty = node.count == 0
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(rowBg, RoundedCornerShape(7.dp))
+            .background(
+                if (node.isCurrentScope) Accent.copy(alpha = 0.18f) else Color.Transparent,
+                RoundedCornerShape(8.dp)
+            )
             .clickable(enabled = selectable) { onSelect(node.path) }
-            .padding(
-                start = indent + 6.dp,
-                end = 8.dp,
-                top = 7.dp,
-                bottom = 7.dp
-            ),
+            .padding(start = indent + 6.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // 层级竖线：非根节点画一条细线，强化父子关系
+        // 层级引导线：非根节点一条竖线，配合缩进表达父子关系
         if (node.depth > 0) {
             Box(
                 modifier = Modifier
                     .width(1.dp)
-                    .height(13.dp)
+                    .height(16.dp)
                     .background(colors.border)
             )
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(7.dp))
         }
 
+        // 图标规则统一：当前播放范围 = 打开态，其余一律闭合态。
+        // 不再用"是否含子目录/是否当前视频目录"等条件混用，避免看起来随机。
         Icon(
-            if (node.isVideoDir || node.isCurrentScope) Icons.Filled.FolderOpen
-            else Icons.Filled.Folder,
+            if (node.isCurrentScope) Icons.Filled.FolderOpen else Icons.Filled.Folder,
             contentDescription = null,
             tint = when {
                 node.isCurrentScope -> Accent
-                node.onActiveChain -> colors.textSecondary
-                node.count == 0 -> colors.textHint
+                empty -> colors.textHint
                 else -> colors.textSecondary
             },
-            modifier = Modifier.size(13.dp)
+            modifier = Modifier.size(17.dp)
         )
-        Spacer(Modifier.width(6.dp))
+        Spacer(Modifier.width(8.dp))
 
         Text(
             node.label,
             color = when {
                 node.isCurrentScope -> colors.textPrimary
-                node.count == 0 -> colors.textHint
+                empty -> colors.textHint
                 else -> colors.textPrimary
             },
-            fontSize = 12.5.sp,
+            fontSize = 15.sp,
             fontWeight = if (node.isCurrentScope) FontWeight.Medium else FontWeight.Normal,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
 
-        if (node.isCurrentScope) {
+        if (node.isVideoDir) {
             Text(
-                "当前",
+                "此文件",
                 color = Accent,
-                fontSize = 9.sp,
+                fontSize = 11.sp,
                 modifier = Modifier
-                    .background(Accent.copy(alpha = 0.2f), RoundedCornerShape(4.dp))
-                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                    .background(Accent.copy(alpha = 0.16f), RoundedCornerShape(5.dp))
+                    .padding(horizontal = 5.dp, vertical = 2.dp)
             )
-            Spacer(Modifier.width(5.dp))
+            Spacer(Modifier.width(6.dp))
         }
 
         Text(
-            if (node.count == 0) "无" else "${node.count}",
+            if (empty) "无" else "${node.count} 个",
             color = when {
                 node.isCurrentScope -> Accent
-                node.count == 0 -> colors.textHint
+                empty -> colors.textHint
                 else -> colors.textSecondary
             },
-            fontSize = 10.5.sp
+            fontSize = 12.sp
         )
     }
 }
 
 /**
- * 缩进节流：前 3 层每层 12dp（层级清晰），之后每层 6dp（深层不挤掉内容）。
- * 用户目录一般 3 层、极限 5 层，实际几乎不会触发节流分支。
+ * 缩进节流：前 3 层每层 14dp（层级清晰），之后每层 7dp。
+ * 用户目录一般 3 层、极限 5 层，实际不会触发节流分支。
  */
 private fun indentFor(depth: Int): androidx.compose.ui.unit.Dp = when {
     depth <= 0 -> 0.dp
-    depth <= 3 -> (depth * 12).dp
-    else -> (36 + (depth - 3) * 6).dp
+    depth <= 3 -> (depth * 14).dp
+    else -> (42 + (depth - 3) * 7).dp
 }
 
 /**
- * 构建树形目录节点列表（深度优先、父在子前）。
+ * 构建树形目录节点列表（父节点在前，子节点紧随其后并缩进一级）。
  *
- * 生成策略：
- * 1. 从共享根开始，沿"当前视频所在目录"这一支逐层向下；
- * 2. 每一层先输出该目录自身，再输出它的全部子目录（兄弟目录并列，缩进 +1）；
- * 3. 只对"当前视频所在那一支"继续向下展开，其余分支只列一层——
- *    既保留完整层级关系，又不会把整棵树铺开导致列表爆炸。
- *
- * 这样视觉上就是方案 A 的树：根 → 2024 → 春天/夏天 → ...
+ * 关键：只对"当前视频所在目录"这一支向下展开。非当前支的目录列出自身后立即返回，
+ * 不再递归——否则会遍历整棵目录树，深层嵌套时导致栈溢出、大目录时直接卡死主线程。
  */
 private fun buildDirTree(
     currentDir: String,
     playScope: String,
     recursive: Boolean,
-    showTree: Boolean,
     childDirsOf: (String) -> List<String>,
     countInScope: (String) -> Int,
     countDirect: (String) -> Int
@@ -323,42 +310,38 @@ private fun buildDirTree(
     val out = ArrayList<DirNode>()
     val countOf = { dir: String -> if (recursive) countInScope(dir) else countDirect(dir) }
 
-    // 当前视频所在目录的祖先链路（含自身），如 ["2024", "2024/夏天"]
+    fun node(dir: String, depth: Int) = DirNode(
+        path = dir,
+        label = if (dir.isEmpty()) "共享根目录" else dir.substringAfterLast('/'),
+        depth = depth,
+        count = countOf(dir),
+        isCurrentScope = playScope == dir,
+        isVideoDir = currentDir == dir
+    )
+
+    // 当前视频所在目录的祖先集合（含自身）
     val parts = if (currentDir.isEmpty()) emptyList() else currentDir.split('/')
     val chain = parts.indices.map { parts.take(it + 1).joinToString("/") }.toSet()
 
-    var added = 0
+    // 根永远排第一
+    out.add(node("", 0))
 
-    /** 递归展开某目录；deep=true 时继续展开其"当前支"子目录 */
-    fun emit(dir: String, depth: Int, deep: Boolean) {
-        // 防护：目录树过大时截断，避免极端情况下列表过长
-        if (added > 400) return
-        val children = childDirsOf(dir)
-        out.add(
-            DirNode(
-                path = dir,
-                label = if (dir.isEmpty()) "共享根目录" else dir.substringAfterLast('/'),
-                depth = depth,
-                count = countOf(dir),
-                isCurrentScope = playScope == dir,
-                isVideoDir = currentDir == dir,
-                onActiveChain = dir.isEmpty() || dir in chain,
-                hasChildren = children.isNotEmpty()
-            )
-        )
-        added++
-
-        for (child in children) {
+    /**
+     * 递归展开某一层：先列出 dir 的直接子目录（同级并列），
+     * 仅当子目录属于"当前支"时才继续向它的下一层展开。
+     */
+    fun expand(dir: String, depth: Int) {
+        for (child in childDirsOf(dir)) {
             val childPath = if (dir.isEmpty()) child else "$dir/$child"
-            val childOnChain = childPath in chain
-            // 只有"当前支"才继续往下一层展开，其余只列一层
-            val childDeep = deep && childOnChain
-            emit(childPath, depth + 1, childDeep)
+            out.add(node(childPath, depth))
+            // 只有当前支继续下钻；其余分支到此为止
+            if (childPath in chain) {
+                expand(childPath, depth + 1)
+            }
+            if (out.size > 500) return  // 极端情况兜底，避免列表无限增长
         }
     }
 
-    // 扫描未出结果时只列当前支，避免展示残缺的树
-    emit("", 0, showTree || chain.isNotEmpty())
-
+    expand("", 1)
     return out
 }

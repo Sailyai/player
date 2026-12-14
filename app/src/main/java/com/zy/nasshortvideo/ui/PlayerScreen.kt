@@ -369,6 +369,8 @@ fun PlayerScreen(
                 var tapShowsPause by remember { mutableStateOf(false) }
                 // 目录面板开关
                 var showDirPanel by remember { mutableStateOf(false) }
+                // 切换目录失败时的提示（目标目录没有可播放媒体）
+                var dirSwitchError by remember { mutableStateOf<String?>(null) }
                 // 目录树版本号：knownDirs 变化时用于驱动面板刷新（扫描进行中目录会持续增多）
                 var dirTreeVersion by remember { mutableStateOf(0) }
                 LaunchedEffect(Unit) {
@@ -451,6 +453,14 @@ fun PlayerScreen(
                     if (showTapIcon) {
                         delay(900)
                         showTapIcon = false
+                    }
+                }
+
+                // 目录切换失败提示自动消失
+                LaunchedEffect(dirSwitchError) {
+                    if (dirSwitchError != null) {
+                        delay(2600)
+                        dirSwitchError = null
                     }
                 }
 
@@ -815,7 +825,6 @@ fun PlayerScreen(
                         currentDir = curFile?.dir ?: "",
                         playScope = playlist.currentScope,
                         recursive = config.recursive,
-                        showTree = playlist.hasDirTree(),
                         treeVersion = dirTreeVersion,
 
                         childDirsOf = { playlist.childDirsOf(it) },
@@ -824,29 +833,53 @@ fun PlayerScreen(
                         onSelect = { targetDir ->
                             showDirPanel = false
                             val keepPath = curFile?.path
-                            // 切换范围：只改内存过滤，不重新扫描、不重连
-                            playlist.switchScope(targetDir, keepPath)
-                            // 目标范围可能一个媒体都没有（如只含非媒体文件的目录）。
-                            // 此时不能重建播放器：时间线会是空列表，且 UI 的
-                            // currentPage % playlist.size 会除零崩溃。回退原范围并跳过。
-                            if (playlist.size == 0) {
-                                playlist.switchScope(curFile?.dir ?: "", keepPath)
-                            } else {
-                                // 关键：可见列表变了，必须重建 ExoPlayer 时间线与页↔媒体映射，
-                                // 否则 seekTo 会跳到错误的视频
+                            // 切换范围可能需要按需扫描（目标目录尚未扫过），
+                            // 所以放到协程里做，避免阻塞主线程。
+                            scope.launch {
+                                val ok = withContext(Dispatchers.IO) {
+                                    playlist.switchScope(targetDir, keepPath)
+                                }
+                                if (!ok) {
+                                    // 该目录确实没有可播放媒体：switchScope 已自动回滚，
+                                    // 这里只给出提示，不动播放器状态（避免空时间线崩溃）
+                                    dirSwitchError = "「${targetDir.ifEmpty { "共享根目录" }}」下没有可播放的媒体文件"
+                                    return@launch
+                                }
+                                // 可见列表变了，必须重建 ExoPlayer 时间线与页↔媒体映射
                                 val newIdx = if (keepPath != null) {
                                     (0 until playlist.size).firstOrNull {
                                         playlist.getForPage(it)?.path == keepPath
                                     }
                                 } else null
                                 rebuildPlayerPlaylist(newIdx ?: 0)
-                                if (newIdx != null) {
-                                    scope.launch { pagerState.scrollToPage(newIdx) }
+                                // 跳页前必须校验边界：pager 的 pageCount 基于新列表长度，
+                                // 目标页越界会让 pager 抛异常导致闪退
+                                if (newIdx != null && newIdx in 0 until pagerState.pageCount) {
+                                    pagerState.scrollToPage(newIdx)
                                 }
                             }
                         },
                         onDismiss = { showDirPanel = false }
                     )
+                }
+
+                // 目录切换失败提示
+                dirSwitchError?.let { msg ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(bottom = 140.dp),
+                        contentAlignment = Alignment.BottomCenter
+                    ) {
+                        Text(
+                            msg,
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            modifier = Modifier
+                                .background(Color(0xCC000000), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 14.dp, vertical = 9.dp)
+                        )
+                    }
                 }
 
                 // 解除静音二次确认

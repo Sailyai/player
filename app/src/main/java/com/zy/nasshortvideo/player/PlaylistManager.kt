@@ -46,7 +46,20 @@ class PlaylistManager(
     private var scope: String = config.path.trimStart('/').trimEnd('/')
 
     /** 已扫描到的全部目录路径，用于推导目录树（切兄弟目录时无需额外 IO） */
-    private val knownDirs = LinkedHashSet<String>()
+    private val dirLock = Any()
+    private val knownDirs = LinkedHashSet<String>().apply {
+        // 把配置 path 的整条祖先链路预先登记。
+        // 初始扫描是从 config.path 开始的，若不补这一笔，
+        // 目录树里就看不到 m1 这一层，共享根下的条目也会缺失。
+        val p = config.path.trimStart('/').trimEnd('/')
+        if (p.isNotEmpty()) {
+            val parts = p.split('/')
+            for (i in parts.indices) add(parts.take(i + 1).joinToString("/"))
+        }
+    }
+
+    /** 已经按需扫描过的目录，避免来回切目录时重复走网络 */
+    private val scannedDirs = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     var currentIndex: Int = 0
 
@@ -67,11 +80,15 @@ class PlaylistManager(
         val toAdd = items.filter { seen.add(it.path) }
         if (toAdd.isEmpty()) return
         allFiles = allFiles + toAdd
-        // 顺带登记目录，供目录树推导（纯内存，无额外 IO）
-        for (f in toAdd) {
-            var d = f.dir
-            while (d.isNotEmpty() && knownDirs.add(d)) {
-                d = d.substringBeforeLast('/', "")
+        // 顺带登记目录，供目录树推导（纯内存，无额外 IO）。
+        // 加锁：扫描在 IO 线程，目录面板在 UI 线程读取 knownDirs，
+        // 不加锁会抛 ConcurrentModificationException 直接崩溃退出应用。
+        synchronized(dirLock) {
+            for (f in toAdd) {
+                var d = f.dir
+                while (d.isNotEmpty() && knownDirs.add(d)) {
+                    d = d.substringBeforeLast('/', "")
+                }
             }
         }
         refreshVisible()
@@ -116,13 +133,19 @@ class PlaylistManager(
      * 判断某目录是否落在当前播放范围内。
      * 递归开关打开时包含所有子目录，关闭时只匹配同级——必须与扫描时的行为一致，
      * 否则会出现"切到某目录却看不到它子目录里的文件"的错位。
+     *
+     * 注意 scopeDir 为空（共享根）时必须直接返回 true：根是所有目录的祖先，
+     * 若沿用 startsWith("/") 判断，只有直属根的文件才算命中，
+     * 根目录里全是子文件夹时就会错误地显示 0 个。
      */
-    private fun inScope(fileDir: String, scopeDir: String): Boolean =
-        if (config.recursive) {
+    private fun inScope(fileDir: String, scopeDir: String): Boolean {
+        if (scopeDir.isEmpty()) return true
+        return if (config.recursive) {
             fileDir == scopeDir || fileDir.startsWith("$scopeDir/")
         } else {
             fileDir == scopeDir
         }
+    }
 
     /**
      * 外部追加文件（去重）：用于 MainActivity 在 tryAutoPlay 之后后台预扫描的结果回传，
@@ -132,33 +155,87 @@ class PlaylistManager(
         appendDeduped(newFiles)
     }
 
-    /** 切换播放范围；keepPath 用于切目录后仍停在当前视频 */
-    fun switchScope(newScope: String, keepPath: String? = null) {
+    /**
+     * 切换播放范围。
+     *
+     * 若目标目录的内容尚未被扫描过（allFiles 里没有它的文件），这里会**即时扫描该目录**
+     * 并补进 allFiles。这是必需的：初始扫描只覆盖配置里的 path 及其子目录，
+     * 用户切到同级的其他目录时，那里根本没有数据，否则会表现为
+     * "切过去一个文件都没有"。扫描只补这一支，不影响已有数据。
+     *
+     * @return true 表示切换成功；false 表示该目录确实没有可播放媒体（已回滚）
+     */
+    suspend fun switchScope(newScope: String, keepPath: String? = null): Boolean {
         val normalized = newScope.trimStart('/').trimEnd('/')
         val prevScope = scope
         val prevVisible = _files.value
+
         scope = normalized
-        // 切换范围时重新洗牌一次（随机模式下用户期望新范围是新顺序）
         refreshVisible(reshuffle = true)
-        // 目标范围为空时不接受切换：空列表会让播放页的 pager 除零崩溃。
-        // 回退到切换前的状态，由调用方决定如何提示。
+
+        // 目标范围为空 → 可能只是还没扫过，尝试按需扫描一次
+        if (_files.value.isEmpty()) {
+            val scanned = runCatching { scanInto(normalized) }.getOrDefault(false)
+            if (scanned) refreshVisible(reshuffle = true)
+        }
+
+        // 扫描后仍为空：该目录确实没有媒体。回滚，避免播放列表变空导致播放页崩溃
         if (_files.value.isEmpty()) {
             scope = prevScope
             _files.value = prevVisible
-            return
+            return false
         }
+
         if (keepPath != null) {
             val idx = _files.value.indexOfFirst { it.path == keepPath }
             if (idx >= 0) currentIndex = idx
         }
+        return true
+    }
+
+    /**
+     * 按需扫描单个目录（递归与否取决于配置），结果并入 allFiles。
+     * 与全量扫描共用 appendDeduped，因此不会产生重复项。
+     *
+     * 已扫过的目录会记入 scannedDirs，避免用户来回切换时反复走一趟网络。
+     */
+    private suspend fun scanInto(dir: String): Boolean {
+        if (dir in scannedDirs) return allFiles.any { inScope(it.dir, dir) }
+        scannedDirs.add(dir)
+
+        val batch = ArrayList<NasFile>()
+        if (isLocal) {
+            val ctx = context ?: return false
+            val uri = Uri.parse(config.localTreeUri)
+            val root = DocumentFile.fromTreeUri(ctx, uri) ?: return false
+            // 逐级下钻到目标目录（SAF 无法用路径直接定位）
+            var cur = root
+            for (segment in dir.split('/').filter { it.isNotEmpty() }) {
+                cur = cur.findFile(segment) ?: return false
+                if (!cur.isDirectory) return false
+            }
+            collectLocalFiles(cur, dir, batch) { }
+        } else {
+            val client = client ?: return false
+            val all = client.listMediaFiles(
+                includeImages = config.showImages,
+                recursive = config.recursive,
+                includeVideos = config.showVideos,
+                rootPath = dir
+            )
+            batch.addAll(all)
+        }
+        appendDeduped(batch)
+        return batch.isNotEmpty()
     }
 
     // ===== 目录树查询（供目录面板使用） =====
 
-    /** 指定目录的直接子目录名（已排序） */
+    /** 指定目录的直接子目录名（已排序）。加锁读取，避免与扫描线程并发修改冲突 */
     fun childDirsOf(dir: String): List<String> {
         val prefix = if (dir.isEmpty()) "" else "$dir/"
-        return knownDirs
+        val snapshot = synchronized(dirLock) { knownDirs.toList() }
+        return snapshot
             .asSequence()
             .filter { it.startsWith(prefix) && it != dir }
             .map { it.removePrefix(prefix).substringBefore('/') }
@@ -184,13 +261,15 @@ class PlaylistManager(
     }
 
     /** 目录树是否已有可用数据（扫描尚未出结果时不展示兄弟目录，避免结构残缺） */
-    fun hasDirTree(): Boolean = knownDirs.isNotEmpty()
+    fun hasDirTree(): Boolean = synchronized(dirLock) { knownDirs.isNotEmpty() }
 
     /**
      * 增量加载：边扫边把每个目录的文件追加到 files（每批按名称排序），
      * 首个目录的文件一出现 UI 即可开播，无需等全量扫描完成（视频很多时首视频快速开播）。
      */
     suspend fun loadIncremental(): Result<Unit> = runCatching {
+        // 初始扫描覆盖配置目录，标记它已扫过，避免切回时重复走网络
+        scannedDirs.add(scope)
         val chunk = ArrayList<NasFile>()
         fun flush() {
             if (chunk.isEmpty()) return

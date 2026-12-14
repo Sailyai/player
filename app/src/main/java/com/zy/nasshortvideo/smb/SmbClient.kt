@@ -106,14 +106,18 @@ class SmbClient(private val config: NasConfig) {
      * 列出媒体文件（视频 + 可选图片）。
      * includeVideos=false 且 includeImages=true 时只列图片。
      * recursive=true 时递归包含所有子目录中的文件
+     *
+     * @param rootPath 指定从哪个目录开始扫（相对共享根）；null 表示用配置里的 path。
+     *        切换播放范围到未扫描过的目录时用它按需补扫。
      */
     fun listMediaFiles(
         includeImages: Boolean,
         recursive: Boolean = false,
-        includeVideos: Boolean = true
+        includeVideos: Boolean = true,
+        rootPath: String? = null
     ): List<NasFile> = try {
         val s = connect()
-        val dir = config.path.trimStart('/').replace('\\', '/')
+        val dir = (rootPath ?: config.path).trimStart('/').replace('\\', '/')
         val result = ArrayList<NasFile>()
         collectMediaFiles(s, dir, includeImages, includeVideos, recursive, result)
         result.sortedBy { it.name.lowercase() }
