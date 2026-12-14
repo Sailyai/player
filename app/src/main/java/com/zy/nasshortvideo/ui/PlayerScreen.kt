@@ -69,11 +69,13 @@ import com.zy.nasshortvideo.player.PlaylistManager
 import com.zy.nasshortvideo.player.SmbDataSource
 import com.zy.nasshortvideo.smb.NasFile
 import com.zy.nasshortvideo.smb.SmbClient
+import com.zy.nasshortvideo.smb.SmbClientHolder
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -95,7 +97,9 @@ fun PlayerScreen(
     config: NasConfig,
     onOpenConfig: () -> Unit,
     onExit: () -> Unit,
-    settingsOpen: Boolean = false // 设置浮层打开时为 true，暂停播放；关闭后无更改则恢复
+    settingsOpen: Boolean = false, // 设置浮层打开时为 true，暂停播放；关闭后无更改则恢复
+    /** 可选：MainActivity 后台预扫描结果（splash 期间就开始列目录，首批到时 UI 立即拿到第一个视频） */
+    preScannedFiles: StateFlow<List<NasFile>>? = null
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -104,7 +108,14 @@ fun PlayerScreen(
     var loadError by remember { mutableStateOf<String?>(null) }
     var randomMode by remember { mutableStateOf(config.randomMode) }
     val isLocal = config.sourceType == "local"
-    val playlist = remember { PlaylistManager(config, context) }
+    // SMB 模式注入 MainActivity 已预热的共享连接，避免进入播放页时再走一次 TCP+认证+共享挂载
+    val playlist = remember(config) {
+        PlaylistManager(
+            config,
+            context,
+            smbClient = if (isLocal) null else SmbClientHolder.current()
+        )
+    }
 
     // 全屏切换状态（实际方向判断在播放器分支内实时读取资源方向）
     var isFullscreen by remember { mutableStateOf(false) }
@@ -137,6 +148,14 @@ fun PlayerScreen(
                 loading = false
             }
         )
+    }
+
+    // 接收 MainActivity 后台预扫描结果（去重追加；与本地扫描并行运行也安全，addFiles 会去重）。
+    // 冷启动 splash 期间第一批往往已到达，UI 切到播放页时第一个视频文件已就绪
+    LaunchedEffect(preScannedFiles) {
+        preScannedFiles?.collect { files ->
+            if (files.isNotEmpty()) playlist.addFiles(files)
+        }
     }
 
     DisposableEffect(Unit) {
@@ -189,30 +208,20 @@ fun PlayerScreen(
                     initialPageOffsetFraction = 0f
                 ) { playlist.size }
 
-                // 页 → 播放器媒体索引 映射（图片页不进播放器时间线，只放视频）
-                var pageToMediaIndex by remember { mutableStateOf<Map<Int, Int>>(emptyMap()) }
-                var mediaIndexToPage by remember { mutableStateOf<Map<Int, Int>>(emptyMap()) }
-
-                /** 根据当前播放列表顺序重建 页→媒体索引 映射 */
-                fun buildMediaMaps(): Pair<Map<Int, Int>, Map<Int, Int>> {
-                    val p2m = HashMap<Int, Int>()
-                    val m2p = HashMap<Int, Int>()
-                    var mi = 0
-                    for (page in 0 until playlist.size) {
-                        val f = playlist.getForPage(page) ?: continue
-                        if (f.isImage) continue
-                        p2m[page] = mi
-                        m2p[mi] = page
-                        mi++
-                    }
-                    return p2m to m2p
+                // 页 ↔ 播放器时间线索引 双向映射（图片页不进播放器时间线，只放视频）。
+                // 注意：只在事件回调 / LaunchedEffect 中赋值，不在组合期写状态——
+                // remember { } 的初始化块不保证只执行一次（重组、配置变更都会重跑），
+                // 在其中给 mutableStateOf 赋值属于组合期副作用。
+                var mediaMaps by remember {
+                    mutableStateOf(buildMediaIndexMaps(playlist.files.value))
                 }
+
+                /** 按当前播放列表快照重建映射 */
+                fun buildMediaMaps(): MediaIndexMaps = buildMediaIndexMaps(playlist.files.value)
 
                 // 单播放器实例 + 整表预置：一次 prepare，翻页用 seekTo 秒切（相邻项 ExoPlayer 自动预加载）
                 val player = remember {
-                    val (p2m, m2p) = buildMediaMaps()
-                    pageToMediaIndex = p2m
-                    mediaIndexToPage = m2p
+                    val p2m = mediaMaps.pageToMedia
 
                     val factory = if (isLocal) {
                         androidx.media3.exoplayer.source.DefaultMediaSourceFactory(context)
@@ -297,9 +306,9 @@ fun PlayerScreen(
 
                 /** 随机/顺序切换或列表循环时重建播放器列表，跟随最新顺序 */
                 fun rebuildPlayerPlaylist(targetPage: Int = pagerState.currentPage) {
-                    val (p2m, m2p) = buildMediaMaps()
-                    pageToMediaIndex = p2m
-                    mediaIndexToPage = m2p
+                    val maps = buildMediaMaps()
+                    mediaMaps = maps
+                    val p2m = maps.pageToMedia
                     val items = ArrayList<MediaItem>()
                     for (page in 0 until playlist.size) {
                         val f = playlist.getForPage(page) ?: continue
@@ -317,7 +326,7 @@ fun PlayerScreen(
 
                 /** 增量同步播放器时间线：把新扫出的媒体项追加到时间线末尾（不打断当前播放），并刷新页↔媒体映射 */
                 fun syncPlayerTimeline() {
-                    val lastBuiltPage = mediaIndexToPage.values.maxOrNull() ?: -1
+                    val lastBuiltPage = mediaMaps.mediaToPage.keys.maxOrNull() ?: -1
                     val fromPage = lastBuiltPage + 1
                     if (fromPage < playlist.size) {
                         val newItems = ArrayList<MediaItem>()
@@ -333,9 +342,7 @@ fun PlayerScreen(
                         }
                     }
                     // 无论是否有新项，都刷新映射
-                    val (p2m, m2p) = buildMediaMaps()
-                    pageToMediaIndex = p2m
-                    mediaIndexToPage = m2p
+                    mediaMaps = buildMediaMaps()
                 }
 
                 // 列表增长（增量扫描出新文件）时，把新增媒体项追加到播放器时间线
@@ -405,7 +412,7 @@ fun PlayerScreen(
                         // 视频自然播完自动切换时同步翻页（手动翻页走 seekTo，reason 非 AUTO 不处理）
                         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
-                                val page = mediaIndexToPage[player.currentMediaItemIndex]
+                                val page = mediaMaps.mediaToPage[player.currentMediaItemIndex]
                                 if (page != null && page != pagerState.currentPage && !pagerState.isScrollInProgress) {
                                     scope.launch { pagerState.scrollToPage(page) }
                                 }
@@ -450,7 +457,7 @@ fun PlayerScreen(
                             if (f.isImage) {
                                 player.pause()
                             } else {
-                                val mi = pageToMediaIndex[page]
+                                val mi = mediaMaps.pageToMedia[page]
                                 if (mi != null && player.currentMediaItemIndex != mi) {
                                     // 时间线已预置，seekTo 秒切，避免每次重新 prepare 的黑屏加载
                                     player.seekTo(mi, 0L)
@@ -809,17 +816,31 @@ fun PlayerScreen(
 private fun Modifier.clickableNoRipple(onClick: () -> Unit): Modifier =
     pointerInput(onClick) { detectTapGestures { onClick() } }
 
-/** 右上角退出按钮（加载中/异常状态用） */
-@Composable
-private fun BoxScope.ExitButton(onExit: () -> Unit, modifier: Modifier = Modifier) {
-    IconButton(onClick = onExit, modifier = modifier.padding(8.dp)) {
-        Icon(
-            Icons.Filled.Close,
-            contentDescription = "退出",
-            tint = Color.White,
-            modifier = Modifier.size(24.dp)
-        )
+/**
+ * 页 ↔ 播放器时间线索引的双向映射。
+ * 图片页不进入播放器时间线（时间线只放视频），因此两个方向的索引并不相等，需要显式维护。
+ */
+private data class MediaIndexMaps(
+    val pageToMedia: Map<Int, Int>,
+    val mediaToPage: Map<Int, Int>
+) {
+    companion object {
+        val EMPTY = MediaIndexMaps(emptyMap(), emptyMap())
     }
+}
+
+/** 按给定播放列表快照构建 页↔媒体索引 映射（纯函数，可在任意线程安全调用） */
+private fun buildMediaIndexMaps(files: List<NasFile>): MediaIndexMaps {
+    val p2m = HashMap<Int, Int>()
+    val m2p = HashMap<Int, Int>()
+    var mediaIndex = 0
+    for (page in files.indices) {
+        if (files[page].isImage) continue
+        p2m[page] = mediaIndex
+        m2p[mediaIndex] = page
+        mediaIndex++
+    }
+    return MediaIndexMaps(p2m, m2p)
 }
 
 /** 毫秒 → mm:ss 或 h:mm:ss */

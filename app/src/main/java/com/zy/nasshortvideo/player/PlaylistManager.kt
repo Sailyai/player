@@ -16,12 +16,20 @@ import kotlinx.coroutines.flow.StateFlow
  */
 class PlaylistManager(
     private val config: NasConfig,
-    private val context: Context? = null
+    private val context: Context? = null,
+    /** 注入的 SMB 客户端（由 MainActivity.tryAutoPlay 预热后传入，复用同一连接避免重复握手）；null 时按需自建 */
+    smbClient: SmbClient? = null
 ) {
     private val isLocal = config.sourceType == "local"
+    // 记录 client 是不是本类自建的——自建的才在 close() 时关，注入的由外部管理生命周期
+    private val ownsClient: Boolean = smbClient == null && !isLocal
 
-    /** SMB 模式才创建客户端，本地模式为 null */
-    val client: SmbClient? = if (isLocal) null else SmbClient(config)
+    /** SMB 模式才创建/持有客户端，本地模式为 null */
+    val client: SmbClient? = when {
+        isLocal -> null
+        smbClient != null -> smbClient
+        else -> SmbClient(config)
+    }
 
     /** 当前播放列表（增量扫描时实时增长，Compose 可 collectAsState） */
     private val _files = MutableStateFlow<List<NasFile>>(emptyList())
@@ -31,6 +39,27 @@ class PlaylistManager(
 
     val size: Int get() = _files.value.size
     val current: NasFile? get() = _files.value.getOrNull(currentIndex)
+
+    /**
+     * 外部追加文件（去重）：用于 MainActivity 在 tryAutoPlay 之后后台预扫描的结果回传，
+     * 首个视频可早于本类自带的扫描到达，避免冷启动等列表完整才出第一帧
+     */
+    fun addFiles(newFiles: List<NasFile>) {
+        if (newFiles.isEmpty()) return
+        val existing = _files.value
+        val existingPaths = HashSet<String>(existing.size)
+        existing.forEach { existingPaths.add(it.path) }
+        val toAdd = ArrayList<NasFile>(newFiles.size)
+        for (f in newFiles) {
+            if (f.path !in existingPaths) {
+                existingPaths.add(f.path)
+                toAdd.add(f)
+            }
+        }
+        if (toAdd.isNotEmpty()) {
+            _files.value = existing + toAdd
+        }
+    }
 
     /**
      * 增量加载：边扫边把每个目录的文件追加到 files（每批按名称排序），
@@ -128,6 +157,7 @@ class PlaylistManager(
     }
 
     fun close() {
-        client?.close()
+        // 只关自建的 client；注入的 client 由 MainActivity/SmbClientHolder 管理生命周期
+        if (ownsClient) client?.close()
     }
 }

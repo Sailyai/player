@@ -16,10 +16,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import com.zy.nasshortvideo.smb.SmbClient
+import com.zy.nasshortvideo.smb.NasFile
+import com.zy.nasshortvideo.smb.SmbClientHolder
 import com.zy.nasshortvideo.ui.ConfigScreen
 import com.zy.nasshortvideo.ui.PlayerScreen
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
@@ -37,6 +39,10 @@ class MainActivity : ComponentActivity() {
             var autoError by remember { mutableStateOf<String?>(null) }
             // 是否正在自动尝试连接
             var autoConnecting by remember { mutableStateOf(true) }
+
+            // 后台预扫描结果流：tryAutoPlay 通过后由后台协程持续往里塞文件，
+            // 播放页订阅后第一帧文件往往早已就绪，无需等内部扫描完整
+            val preScannedFiles = remember { MutableStateFlow<List<NasFile>>(emptyList()) }
 
             // 启动时自动尝试加载上次配置
             LaunchedEffect(Unit) {
@@ -80,6 +86,10 @@ class MainActivity : ComponentActivity() {
                         config = newCfg
                         ConfigStore.save(this, newCfg)
                         playerWasOpen = true
+                        // 切到新 config：先让 holder 准备好（必要时重建连接），再触发播放页重建
+                        if (newCfg.sourceType != "local") {
+                            SmbClientHolder.getOrCreate(newCfg)
+                        }
                         currentConfig = newCfg
                     },
                     onBack = {
@@ -90,6 +100,34 @@ class MainActivity : ComponentActivity() {
                     onExit = { exitApp() }
                 )
             } else {
+                // 当前生效的 config 一旦变化（启动 / 设置保存），就启动/重启后台预扫描
+                LaunchedEffect(cfg) {
+                    preScannedFiles.value = emptyList()
+                    if (cfg.sourceType == "local") return@LaunchedEffect
+                    val client = SmbClientHolder.current() ?: return@LaunchedEffect
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            if (cfg.randomMode) {
+                                // 随机模式：扫完一次性洗牌推送（避免过程中顺序闪烁）
+                                val all = ArrayList<NasFile>()
+                                client.listMediaFilesIncremental(
+                                    cfg.showImages, cfg.showVideos, cfg.recursive
+                                ) { batch -> all.addAll(batch) }
+                                if (all.isNotEmpty()) preScannedFiles.value = all.shuffled()
+                            } else {
+                                // 顺序模式：增量推送，第一批到了就开播
+                                client.listMediaFilesIncremental(
+                                    cfg.showImages, cfg.showVideos, cfg.recursive
+                                ) { batch ->
+                                    if (batch.isNotEmpty()) {
+                                        preScannedFiles.value = preScannedFiles.value + batch
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // 播放页 + 设置浮层：进入设置不销毁播放页，未修改配置返回后可直接恢复播放
                 Box(Modifier.fillMaxSize()) {
                     key(cfg) {
@@ -97,6 +135,7 @@ class MainActivity : ComponentActivity() {
                             activity = this@MainActivity,
                             config = cfg,
                             settingsOpen = settingsOpen,
+                            preScannedFiles = preScannedFiles,
                             onOpenConfig = { settingsOpen = true },
                             onExit = { exitApp() }
                         )
@@ -109,6 +148,10 @@ class MainActivity : ComponentActivity() {
                                 config = newCfg
                                 ConfigStore.save(this@MainActivity, newCfg)
                                 settingsOpen = false
+                                // 关键：config 变了，先让 holder 切换/重建连接，再触发播放页重建
+                                if (newCfg.sourceType != "local") {
+                                    SmbClientHolder.getOrCreate(newCfg)
+                                }
                                 // 配置确实变化时 key(cfg) 会触发播放页重建并重新加载
                                 currentConfig = newCfg
                             },
@@ -123,25 +166,27 @@ class MainActivity : ComponentActivity() {
 
     /** 完全关闭应用（结束进程，而非切到后台） */
     private fun exitApp() {
+        SmbClientHolder.invalidate()
         finishAffinity()
         Runtime.getRuntime().exit(0)
     }
 
-    /** 后台线程连接：本地直接返回，SMB测试连接 */
+    /** 后台线程连接：本地直接返回，SMB 复用 SmbClientHolder 全局连接（不断开供播放页复用） */
     private suspend fun tryAutoPlay(config: NasConfig): Result<NasConfig> = withContext(Dispatchers.IO) {
         if (config.sourceType == "local") {
             // 本地模式直接返回
             Result.success(config)
         } else {
-            val client = SmbClient(config)
+            val client = SmbClientHolder.getOrCreate(config)
             try {
                 client.testConnection()
                 Result.success(config)
             } catch (e: Exception) {
+                // 连接失败：清理缓存让下次重试
+                SmbClientHolder.invalidate()
                 Result.failure(Exception("SMB连接失败: ${e.message ?: "未知错误"}，请检查配置"))
-            } finally {
-                client.close()
             }
+            // 不在 finally 中 close：连接保留给播放页复用
         }
     }
 }
