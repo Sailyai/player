@@ -36,7 +36,8 @@ data class NasConfig(
         put("share", share)
         put("path", path)
         put("username", username)
-        put("password", password)
+        // 密码落盘前加密（内存中的 NasConfig.password 始终是明文）
+        put("password", SecretCipher.encrypt(password))
         put("domain", domain)
         put("randomMode", randomMode)
         put("sourceType", sourceType)
@@ -66,7 +67,8 @@ data class NasConfig(
             share = json.optString("share", ""),
             path = json.optString("path", ""),
             username = json.optString("username", "guest"),
-            password = json.optString("password", ""),
+            // 兼容旧版明文；密文损坏（换机/密钥失效）时取空，让用户重新输入
+            password = SecretCipher.decryptOrNull(json.optString("password", "")) ?: "",
             domain = json.optString("domain", ""),
             randomMode = json.optBoolean("randomMode", false),
             sourceType = json.optString("sourceType", "smb"),
@@ -106,7 +108,8 @@ object ConfigStore {
             share = sp.getString(K_SHARE, "") ?: "",
             path = sp.getString(K_PATH, "") ?: "",
             username = sp.getString(K_USER, "guest") ?: "guest",
-            password = sp.getString(K_PASS, "") ?: "",
+            // 存量明文自动兼容；密文无法解密（换机 / 密钥被清除）时回退空串
+            password = SecretCipher.decryptOrNull(sp.getString(K_PASS, "") ?: "") ?: "",
             domain = sp.getString(K_DOMAIN, "") ?: "",
             randomMode = sp.getBoolean(K_RANDOM, false),
             sourceType = sp.getString(K_SOURCE, "smb") ?: "smb",
@@ -127,7 +130,8 @@ object ConfigStore {
             .putString(K_SHARE, c.share.trim())
             .putString(K_PATH, c.path.trim().trimStart('/'))
             .putString(K_USER, c.username.trim())
-            .putString(K_PASS, c.password)
+            // 密码加密后落盘（KeyStore AES-GCM），避免明文存在 SharedPreferences 里
+            .putString(K_PASS, SecretCipher.encrypt(c.password))
             .putString(K_DOMAIN, c.domain.trim())
             .putBoolean(K_RANDOM, c.randomMode)
             .putString(K_SOURCE, c.sourceType)
